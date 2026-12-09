@@ -13,6 +13,7 @@
 #include "ServerPubVerifier.hpp"
 #include "CompanyKey.hpp"
 #endif
+#include <cstdio>
 #include <cstring>
 #include <cstdint>
 
@@ -645,4 +646,17 @@ TEST_F(RegistrationServiceTest, ServerAuthThirtyTwoByteServerPubRejected) {   //
 TEST_F(RegistrationServiceTest, ServerAuthMissingServerPubRejected) {
     EXPECT_FALSE(registerWithFrame(nullptr, 0, nullptr, 0));
     EXPECT_FALSE(RegistrationServiceImpl::getInstance().isRegistered());
+}
+
+// Regression: firmware trust anchor must equal the production reg-api company key.
+// Source: public key derived from bluesea reg-api COMPANY_PRIV_HEX (measured 2026-12-09).
+// The old e8b422f1... key was never used by any server -> registration always failed.
+TEST(CompanyKey, MatchesProductionServer) {
+    static const char kExpectedHex[] =
+        "486feec94d24405dcf655e3d6c4115d6bff01dee978a06d1e5ec331db40e47af4124ba76dc2c0769db4c3f0d00bb6d715b8fb6fed31719142793169cec48d25b";
+    for (int i = 0; i < 64; ++i) {
+        unsigned v = 0;
+        std::sscanf(kExpectedHex + 2 * i, "%2x", &v);
+        EXPECT_EQ(Arcana::Crypto::kCompanyPub[i], static_cast<uint8_t>(v)) << "byte " << i;
+    }
 }
