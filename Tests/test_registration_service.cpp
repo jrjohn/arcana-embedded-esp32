@@ -6,6 +6,14 @@
 #include "mbedtls/ecp.h"
 #include "mbedtls/entropy.h"
 #include "mbedtls/ctr_drbg.h"
+#include "mbedtls/ecdsa.h"
+#include "mbedtls/sha256.h"
+#include <vector>
+#ifndef ARCANA_REG_CONTROL_OLD
+#include "ServerPubVerifier.hpp"
+#include "CompanyKey.hpp"
+#endif
+#include <cstdio>
 #include <cstring>
 #include <cstdint>
 
@@ -89,6 +97,74 @@ static bool generateServerPubkey(uint8_t pubOut[64]) {
     return ok;
 }
 
+// ── Test company key: stands in for COMPANY_PRIV on the registration server.
+// Signs exactly what tools/server/registration_api.py ecdsa_sign_server_pub
+// signs: ECDSA-P256-SHA256(server_pub[64] || device_id[0:8]), DER.
+struct TestCompany {
+    mbedtls_entropy_context entropy;
+    mbedtls_ctr_drbg_context ctr;
+    mbedtls_ecp_keypair kp;
+    uint8_t pub[64];
+    TestCompany() {
+        mbedtls_entropy_init(&entropy);
+        mbedtls_ctr_drbg_init(&ctr);
+        mbedtls_ecp_keypair_init(&kp);
+        mbedtls_ctr_drbg_seed(&ctr, mbedtls_entropy_func, &entropy,
+                              reinterpret_cast<const unsigned char*>("company"), 7);
+        mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, &kp, mbedtls_ctr_drbg_random, &ctr);
+        uint8_t u[65]; size_t olen = 0;
+        mbedtls_ecp_point_write_binary(&kp.MBEDTLS_PRIVATE(grp), &kp.MBEDTLS_PRIVATE(Q),
+                                       MBEDTLS_ECP_PF_UNCOMPRESSED, &olen, u, sizeof(u));
+        memcpy(pub, u + 1, 64);
+    }
+    static void derInt(std::vector<uint8_t>& out, const uint8_t v[32]) {
+        int i = 0;
+        while (i < 31 && v[i] == 0) ++i;
+        bool pad = (v[i] & 0x80) != 0;
+        out.push_back(0x02);
+        out.push_back((uint8_t)(32 - i + (pad ? 1 : 0)));
+        if (pad) out.push_back(0x00);
+        out.insert(out.end(), v + i, v + 32);
+    }
+    std::vector<uint8_t> sign(const uint8_t serverPub[64], const char* devId) {
+        uint8_t msg[72];
+        memcpy(msg, serverPub, 64);
+        memcpy(msg + 64, devId, 8);
+        uint8_t h[32];
+        mbedtls_sha256_context sc;
+        mbedtls_sha256_init(&sc);
+        mbedtls_sha256_starts(&sc, 0);
+        mbedtls_sha256_update(&sc, msg, 72);
+        mbedtls_sha256_finish(&sc, h);
+        mbedtls_sha256_free(&sc);
+        mbedtls_mpi r, s;
+        mbedtls_mpi_init(&r); mbedtls_mpi_init(&s);
+        mbedtls_ecdsa_sign(&kp.MBEDTLS_PRIVATE(grp), &r, &s, &kp.MBEDTLS_PRIVATE(d), h, 32,
+                           mbedtls_ctr_drbg_random, &ctr);
+        uint8_t rb[32], sb[32];
+        mbedtls_mpi_write_binary(&r, rb, 32);
+        mbedtls_mpi_write_binary(&s, sb, 32);
+        mbedtls_mpi_free(&r); mbedtls_mpi_free(&s);
+        std::vector<uint8_t> body;
+        derInt(body, rb); derInt(body, sb);
+        std::vector<uint8_t> out{0x30, (uint8_t)body.size()};
+        out.insert(out.end(), body.begin(), body.end());
+        return out;
+    }
+};
+static TestCompany& company() { static TestCompany c; return c; }
+
+namespace Arcana::Registration {
+struct RegistrationServiceTestAccess {
+#ifndef ARCANA_REG_CONTROL_OLD
+    static void setTrustAnchor(RegistrationServiceImpl& r, const uint8_t* k) { r.mTrustAnchor = k; }
+#endif
+};
+}
+
+// Sentinel: "sign server_pub with the test company key for this device".
+static const uint8_t kAutoSign[1] = {0};
+
 // Build a wire-format response: FrameCodec(protobuf payload).
 // Returns total wire length, fills `out`.
 static size_t buildResponseFrame(uint8_t* out, size_t outSize,
@@ -96,8 +172,10 @@ static size_t buildResponseFrame(uint8_t* out, size_t outSize,
                                   const char* user, const char* pass,
                                   const char* broker, uint16_t port,
                                   const char* token, const char* prefix,
-                                  const uint8_t* serverPub64 /*may be null*/) {
-    uint8_t pbBuf[256];
+                                  const uint8_t* serverPub64 /*may be null*/,
+                                  const uint8_t* sig = kAutoSign, size_t sigLen = 0,
+                                  size_t serverPubLen = 64) {
+    uint8_t pbBuf[400];
     uint8_t* p = pbBuf;
     pbWriteVarintField(p, 1, success ? 1 : 0);
     if (user)   pbWriteString(p, 2, user);
@@ -106,7 +184,17 @@ static size_t buildResponseFrame(uint8_t* out, size_t outSize,
     pbWriteVarintField(p, 5, port);
     if (token)  pbWriteString(p, 6, token);
     if (prefix) pbWriteString(p, 7, prefix);
-    if (serverPub64) pbWriteBytes(p, 9, serverPub64, 64);
+    if (serverPub64) pbWriteBytes(p, 9, serverPub64, serverPubLen);
+    std::vector<uint8_t> autoSig;
+    if (sig == kAutoSign) {
+        sig = nullptr;
+        if (serverPub64 && serverPubLen == 64) {
+            autoSig = company().sign(serverPub64,
+                                     RegistrationServiceImpl::getInstance().deviceId());
+            sig = autoSig.data(); sigLen = autoSig.size();
+        }
+    }
+    if (sig && sigLen) pbWriteBytes(p, 10, sig, sigLen);
     uint16_t pbLen = (uint16_t)(p - pbBuf);
 
     size_t outLen = 0;
@@ -134,7 +222,17 @@ protected:
         http_test_set_perform_result(ESP_FAIL);
         RegistrationServiceImpl::getInstance().refreshToken();
         http_test_reset();
+#ifndef ARCANA_REG_CONTROL_OLD
+        RegistrationServiceTestAccess::setTrustAnchor(RegistrationServiceImpl::getInstance(),
+                                                      company().pub);
+#endif
     }
+#ifndef ARCANA_REG_CONTROL_OLD
+    void TearDown() override {
+        RegistrationServiceTestAccess::setTrustAnchor(RegistrationServiceImpl::getInstance(),
+                                                      Arcana::Crypto::kCompanyPub);
+    }
+#endif
 };
 
 // ── Singleton + accessors ──────────────────────────────────────────────────
@@ -263,10 +361,10 @@ TEST_F(RegistrationServiceTest, HttpRegisterParsesValidResponse) {
     storage.test_setReady(true);
     storage.test_setSaveOk(true);
 
-    // Build a valid 64-byte ECP point on secp256r1 — we don't validate
-    // server_pub here, just that the parser fills mqtt fields. Use zeros
-    // (ECDH compute_shared will fail downstream but that's logged & swallowed).
-    uint8_t serverPub[64] = {0};
+    // A real, company-signed server_pub: an invalid point (e.g. all zeros)
+    // now fails registration instead of registering without a comm_key.
+    uint8_t serverPub[64];
+    ASSERT_TRUE(generateServerPubkey(serverPub));
 
     uint8_t frame[400];
     size_t frameLen = buildResponseFrame(frame, sizeof(frame),
@@ -446,4 +544,119 @@ TEST_F(RegistrationServiceTest, UnwiredStorageFailsSafely) {
     svc.input.Storage = nullptr;
     EXPECT_FALSE(svc.loadCredentials());
     svc.input.Storage = &Arcana::Storage::AtsStorageServiceImpl::getInstance();
+}
+
+// ── Server authentication (ecdsa_sig over server_pub || device_id[0:8]) ─────
+//
+// (a) valid signature registers; (b) tampered server_pub, (c) empty / short
+// signature, (d) 32-byte server_pub, and a missing server_pub must all be
+// rejected without marking the device registered.
+
+static bool registerWithFrame(const uint8_t* pub, size_t pubLen,
+                              const uint8_t* sig, size_t sigLen) {
+    auto& svc = RegistrationServiceImpl::getInstance();
+    auto& storage = Arcana::Storage::AtsStorageServiceImpl::getInstance();
+    storage.test_setReady(true);
+    storage.test_setSaveOk(true);
+    storage.test_setLoadOk(false);
+    uint8_t frame[500];
+    size_t frameLen = buildResponseFrame(frame, sizeof(frame), true,
+        "MACAUTH", "secret", "broker.example.com", 1883, "tok|9999999999|sig", "topic",
+        pub, sig, sigLen, pubLen);
+    EXPECT_GT(frameLen, 0u);
+    http_test_set_response(frame, (int)frameLen, 200);
+    return svc.doRegistration();
+}
+
+#ifndef ARCANA_REG_CONTROL_OLD
+TEST_F(RegistrationServiceTest, ServerAuthValidSignatureRegisters) {          // (a)
+    uint8_t pub[64];
+    ASSERT_TRUE(generateServerPubkey(pub));
+    EXPECT_TRUE(registerWithFrame(pub, 64, kAutoSign, 0));
+    EXPECT_TRUE(RegistrationServiceImpl::getInstance().isRegistered());
+    EXPECT_TRUE(RegistrationServiceImpl::getInstance().credentials().hasCommKey);
+}
+
+TEST_F(RegistrationServiceTest, ServerAuthSignatureUnderProductionKeyOnlyRejected) {
+    // Trust anchor back to the real company key: a test-key signature must fail.
+    RegistrationServiceTestAccess::setTrustAnchor(RegistrationServiceImpl::getInstance(),
+                                                  Arcana::Crypto::kCompanyPub);
+    uint8_t pub[64];
+    ASSERT_TRUE(generateServerPubkey(pub));
+    EXPECT_FALSE(registerWithFrame(pub, 64, kAutoSign, 0));
+    EXPECT_FALSE(RegistrationServiceImpl::getInstance().isRegistered());
+}
+
+TEST_F(RegistrationServiceTest, ServerAuthSignatureForOtherDeviceRejected) {
+    uint8_t pub[64];
+    ASSERT_TRUE(generateServerPubkey(pub));
+    auto sig = company().sign(pub, "00000000");
+    EXPECT_FALSE(registerWithFrame(pub, 64, sig.data(), sig.size()));
+    EXPECT_FALSE(RegistrationServiceImpl::getInstance().isRegistered());
+}
+
+TEST(ServerPubVerifier, RejectsMalformedDer) {
+    uint8_t pub[64];
+    ASSERT_TRUE(generateServerPubkey(pub));
+    const char* id = "DEADBEEF";
+    auto sig = company().sign(pub, id);
+    using Arcana::Crypto::VerifyServerPubSignature;
+    EXPECT_TRUE(VerifyServerPubSignature(company().pub, pub, id, sig.data(), sig.size()));
+    auto t = sig; t.push_back(0x00);
+    EXPECT_FALSE(VerifyServerPubSignature(company().pub, pub, id, t.data(), t.size()));
+    auto l = sig; l[1] ^= 0x01;
+    EXPECT_FALSE(VerifyServerPubSignature(company().pub, pub, id, l.data(), l.size()));
+    auto g = sig; g[0] = 0x31;
+    EXPECT_FALSE(VerifyServerPubSignature(company().pub, pub, id, g.data(), g.size()));
+    auto f = sig; f.back() ^= 0x01;
+    EXPECT_FALSE(VerifyServerPubSignature(company().pub, pub, id, f.data(), f.size()));
+    const uint8_t zeros[8] = {0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00};
+    EXPECT_FALSE(VerifyServerPubSignature(company().pub, pub, id, zeros, sizeof(zeros)));
+    EXPECT_FALSE(VerifyServerPubSignature(company().pub, pub, id, nullptr, 0));
+}
+#endif
+
+TEST_F(RegistrationServiceTest, ServerAuthTamperedServerPubRejected) {        // (b)
+    uint8_t pub[64];
+    ASSERT_TRUE(generateServerPubkey(pub));
+    auto sig = company().sign(pub, RegistrationServiceImpl::getInstance().deviceId());
+    uint8_t mitm[64];
+    ASSERT_TRUE(generateServerPubkey(mitm));   // attacker's own valid point
+    EXPECT_FALSE(registerWithFrame(mitm, 64, sig.data(), sig.size()));
+    EXPECT_FALSE(RegistrationServiceImpl::getInstance().isRegistered());
+}
+
+TEST_F(RegistrationServiceTest, ServerAuthEmptyOrShortSignatureRejected) {    // (c)
+    uint8_t pub[64];
+    ASSERT_TRUE(generateServerPubkey(pub));
+    EXPECT_FALSE(registerWithFrame(pub, 64, nullptr, 0));
+    EXPECT_FALSE(RegistrationServiceImpl::getInstance().isRegistered());
+    const uint8_t shortSig[5] = {0x30, 0x03, 0x02, 0x01, 0x01};
+    EXPECT_FALSE(registerWithFrame(pub, 64, shortSig, sizeof(shortSig)));
+    EXPECT_FALSE(RegistrationServiceImpl::getInstance().isRegistered());
+}
+
+TEST_F(RegistrationServiceTest, ServerAuthThirtyTwoByteServerPubRejected) {   // (d)
+    uint8_t key[64];
+    for (int i = 0; i < 64; ++i) key[i] = (uint8_t)(0xA0 + i);
+    EXPECT_FALSE(registerWithFrame(key, 32, nullptr, 0));
+    EXPECT_FALSE(RegistrationServiceImpl::getInstance().isRegistered());
+}
+
+TEST_F(RegistrationServiceTest, ServerAuthMissingServerPubRejected) {
+    EXPECT_FALSE(registerWithFrame(nullptr, 0, nullptr, 0));
+    EXPECT_FALSE(RegistrationServiceImpl::getInstance().isRegistered());
+}
+
+// Regression: firmware trust anchor must equal the production reg-api company key.
+// Source: public key derived from bluesea reg-api COMPANY_PRIV_HEX (measured 2026-12-09).
+// The old e8b422f1... key was never used by any server -> registration always failed.
+TEST(CompanyKey, MatchesProductionServer) {
+    static const char kExpectedHex[] =
+        "486feec94d24405dcf655e3d6c4115d6bff01dee978a06d1e5ec331db40e47af4124ba76dc2c0769db4c3f0d00bb6d715b8fb6fed31719142793169cec48d25b";
+    for (int i = 0; i < 64; ++i) {
+        unsigned v = 0;
+        std::sscanf(kExpectedHex + 2 * i, "%2x", &v);
+        EXPECT_EQ(Arcana::Crypto::kCompanyPub[i], static_cast<uint8_t>(v)) << "byte " << i;
+    }
 }
