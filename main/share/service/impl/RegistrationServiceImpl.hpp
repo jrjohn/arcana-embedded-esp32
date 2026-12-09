@@ -30,6 +30,11 @@ private:
     // Server ECDH response (temporary, used between parseResponse and ECDH)
     uint8_t mServerPub[64];
     uint8_t mServerPubLen = 0;
+
+    // Trust anchor for server_pub signatures. Production always uses
+    // Crypto::kCompanyPub; only the test-access friend repoints it.
+    const uint8_t* mTrustAnchor;
+    friend struct RegistrationServiceTestAccess;
 };
 
 } // namespace Arcana::Registration

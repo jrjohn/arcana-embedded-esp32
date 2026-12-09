@@ -17,6 +17,8 @@
 #include "mbedtls/ecp.h"
 #include "EcdhShared.hpp"
 #include "CryptoMac.hpp"
+#include "CompanyKey.hpp"
+#include "ServerPubVerifier.hpp"
 #include <cstring>
 #include <cstdio>
 
@@ -147,7 +149,7 @@ static bool unpackCreds(const uint8_t* plain, RegistrationService::Credentials& 
 // Singleton + init
 // ---------------------------------------------------------------------------
 
-RegistrationServiceImpl::RegistrationServiceImpl() {
+RegistrationServiceImpl::RegistrationServiceImpl() : mTrustAnchor(Crypto::kCompanyPub) {
     // Device ID from MAC (12-char hex)
     uint8_t mac[6];
     esp_efuse_mac_get_default(mac);
@@ -411,6 +413,9 @@ bool RegistrationServiceImpl::httpRegister() {
     }
 
     // --- ECDH: derive comm_key ---
+    // parseResponse only accepts a response whose server_pub verified against
+    // the company key, so mServerPub is authenticated here.
+    mCreds.hasCommKey = false;
     if (mServerPubLen == 64) {
         // Import server public key as ecp_point
         mbedtls_ecp_point serverQ;
@@ -459,6 +464,14 @@ bool RegistrationServiceImpl::httpRegister() {
 
     mbedtls_ecp_keypair_free(&kp);
 
+    if (!mCreds.hasCommKey) {
+        // No ECDH key → do not report a registration whose channel key was
+        // never established.
+        mCreds.valid = false;
+        ESP_LOGE(TAG, "Registration rejected: ECDH comm_key not established");
+        return false;
+    }
+
     ESP_LOGI(TAG, "Registration successful: user=%s broker=%s:%u",
              mCreds.mqttUser, mCreds.mqttBroker, mCreds.mqttPort);
     ESP_LOGI(TAG, "  uploadToken=%.60s...", mCreds.uploadToken);
@@ -482,6 +495,30 @@ bool RegistrationServiceImpl::parseResponse(const uint8_t* payload, uint16_t len
         return false;
     }
 
+    // Authenticate the server before accepting anything it sent: server_pub
+    // (field 9) must be a 64-byte P-256 key signed by the company key over
+    // (server_pub || device_id[0:8]) in ecdsa_sig (field 10). Missing, wrong
+    // size, or a bad signature → reject the whole response.
+    mServerPubLen = 0;
+    const PbField* pubField = nullptr;
+    const PbField* sigField = nullptr;
+    for (int i = 0; i < n; i++) {
+        if (fields[i].isVarint || !fields[i].data) continue;
+        if (fields[i].num == 9)  pubField = &fields[i];
+        if (fields[i].num == 10) sigField = &fields[i];
+    }
+    if (!pubField || pubField->len != 64) {
+        ESP_LOGE(TAG, "Registration rejected: server_pub missing or not 64 bytes");
+        return false;
+    }
+    if (!sigField || !Crypto::VerifyServerPubSignature(mTrustAnchor, pubField->data, mDeviceId,
+                                                      sigField->data, sigField->len)) {
+        ESP_LOGE(TAG, "Registration rejected: server_pub signature invalid");
+        return false;
+    }
+    memcpy(mServerPub, pubField->data, 64);
+    mServerPubLen = 64;
+
     // Extract string fields
     for (int i = 0; i < n; i++) {
         PbField& f = fields[i];
@@ -497,9 +534,6 @@ bool RegistrationServiceImpl::parseResponse(const uint8_t* payload, uint16_t len
             case 4: memcpy(mCreds.mqttBroker, f.data, f.len < 35 ? f.len : 35); break;
             case 6: memcpy(mCreds.uploadToken,f.data, f.len < 71 ? f.len : 71); break;
             case 7: memcpy(mCreds.topicPrefix,f.data, f.len < 35 ? f.len : 35); break;
-            case 9:  // server_pub (64 bytes)
-                if (f.len == 64) { memcpy(mServerPub, f.data, 64); mServerPubLen = 64; }
-                break;
         }
     }
 
