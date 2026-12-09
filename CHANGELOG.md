@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.1](https://github.com/jrjohn/arcana-embedded-esp32/compare/v1.5.0...v1.5.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **reg:** 驗證伺服器 ECDSA 簽章後才使用 server_pub ([#47](https://github.com/jrjohn/arcana-embedded-esp32/issues/47)) ([85e3f7f](https://github.com/jrjohn/arcana-embedded-esp32/commit/85e3f7f55f5790d5410f28e2c6f4125a3ffc211d))
+
 ## [1.5.0](https://github.com/jrjohn/arcana-embedded-esp32/compare/v1.4.0...v1.5.0) (2026-11-25)
 
 
