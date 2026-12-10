@@ -8,8 +8,8 @@
   <img src=".github/badges/crypto-aes-256-ccm-ecdh-8b5cf6-d21b7418.svg" alt="Crypto">
   <img src=".github/badges/license-mit-green-544c7119.svg" alt="License">
   <br>
-  <img src=".github/badges/tests-28-28-passing-brightgreen-6a21eac0.svg" alt="Tests">
-  <img src=".github/badges/coverage-96-3-lines-brightgreen-01636bd1.svg" alt="Coverage">
+  <img src=".github/badges/tests-31-31-passing-brightgreen.svg" alt="Tests: 31/31 host test executables (555 cases), 2026-12-10">
+  <img src=".github/badges/coverage-94-2-lines-brightgreen.svg" alt="Coverage: 94.2% lines of host-test-linked sources, 2026-12-10">
   <img src=".github/badges/architecture-rating-9-1-10-blue-svg-394e4083.svg" alt="Architecture Rating">
 </p>
 
@@ -37,7 +37,7 @@
   <a href="#architecture-evaluation">Evaluation</a> &bull;
   <a href="#system-architecture">Architecture</a> &bull;
   <a href="#service-pattern">Service Pattern</a> &bull;
-  <a href="#controller-lifecycle">Controller</a> &bull;
+  <a href="#appcontainer-lifecycle">AppContainer</a> &bull;
   <a href="#data-flow">Data Flow</a> &bull;
   <a href="#arcana-frame-protocol">Frame Protocol</a> &bull;
   <a href="#command-protocol">Command Protocol</a> &bull;
@@ -49,6 +49,38 @@
 </p>
 
 ---
+
+## Features
+
+Every line below is checked on each CI build by arch-qube rule `readme-claims`
+against [`docs/readme-claims.yaml`](docs/readme-claims.yaml): the named code must be
+wired into the firmware and the named host tests must exist and pass. Lines marked
+**Experimental** are wired into the firmware but have **no automated test** yet — they
+were exercised on hardware only, so treat them as unverified.
+
+- **Service pattern + AppContainer lifecycle** — abstract service + `impl/`, typed Input/Output wiring, `wireServices → initHAL → wireViews → initServices → startServices`
+- **Observable event system** — sync and async (queue + task) dispatch, RAII `Subscription`
+- **Arcana Frame protocol** — magic + version + flags + stream ID + CRC-16, bounded payload length
+- **Encrypted command pipeline** — nanopb protobuf + AES-256-CCM, one codec shared by BLE and MQTT
+- **ECDH P-256 session keys** (forward secrecy) — HKDF-SHA256 derived, 4 session slots
+- **Replay protection** — RX counter watermark rejects replayed frames
+- **Nonce exhaustion guard** — encryption refused once the TX counter reaches `UINT32_MAX`
+- **TOFU device registration over HTTPS** — server key authenticated by company-key ECDSA signature before any credential is accepted
+- **ArcanaTs time-series DB** — append-only `.ats` files, HW AES-256-CTR (`Esp32AesCtrCipher`) + CRC32
+- **Power-fail-safe dual-FAT exFAT storage** — FAT mirror reconciled after power loss
+- **HTTPS upload with resume** — Bearer token, resumes from the server-reported offset
+- **MVVM display layer** — `MainViewModel` dirty flags + `MainView` render task
+- **MQTT 5 command transport** — command topic filtered, oversize frames dropped; TLS with CA-bundle verification when `CONFIG_BROKER_URL` is `mqtts://` (the Kconfig default is plain `mqtt://127.0.0.1:1883`)
+- **Dual-rate TimerService** — one `esp_timer`, BaseTimer derived by a counter divider
+- **IoService buttons** — debounced keys: press+release = upload, during upload = cancel, hold 2 s = format SD
+- **Task-watchdog freeze guard** — long loops feed the TWDT; last stage reported after reset
+- **ESP32-S3 board support (DNESP32S3)** — XL9555 IO expander + internal die-temperature sensor drivers
+- **BLE GATT server/client** (Experimental — hardware-verified only, no automated test) — Environmental Sensing 0x181A, command Write 0xFF10 / Notify 0xFF11
+- **WiFi + SNTP service** (Experimental — hardware-verified only, no automated test)
+- **OTA firmware update** (Experimental — no automated test; downloads over plain HTTP and checks only an optional CRC32, no signature — do not expose in production)
+
+Not implemented: UART and raw TCP transports (the frame layer would carry them, but no
+transport code exists).
 
 ## Start here
 
@@ -73,7 +105,7 @@
 | **Storage / Persistence** | 8/10 | ArcanaTs time-series DB, **HW AES-256-CTR** (`Esp32AesCtrCipher`, both ESP32 + ESP32-S3 have AES accelerators; ChaCha20 is the STM32-only path) + CRC32; storage is **power-fail-safe dual-FAT exFAT** (vendored SdFat over ESP-IDF sdspi block I/O) — abrupt power loss can never leave the card unmountable, and a single `.ats` is no longer capped at 4 GB; legacy single-FAT cards auto-migrate on boot; optional SD; graceful degradation |
 | **Resource Efficiency** | 7/10 | ~12 async Observable tasks; MVVM render via task notification (zero idle cost); ESP-IDF 6.0 picolibc shrinks libc footprint |
 | **Thread Safety** | 8/10 | Mutex-protected crypto sessions; std::string in queue (High issue) |
-| **Testing** | 10/10 | 21 host tests, all passing. **100.0% line coverage** (2798/2798 lines, 0 uncovered) verified by Sonar. mbedtls fault-injection via linker `--wrap`, FlakyFilePort precise call-count injection, IEC 62304 §5.5.3 LCOV_EXCL annotations on defensive paths |
+| **Testing** | 9/10 | 31 host test executables (555 gtest cases), all passing; **94.2% line coverage (3564/3785 lines)** measured 2026-12-10 by `Dockerfile.test` lcov — the denominator is only the sources linked into host tests: BLE GATT, WiFi/SNTP, OTA and the board/AppContainer glue are not built on host and not counted. mbedtls fault-injection via linker `--wrap`, FlakyFilePort precise call-count injection, IEC 62304 §5.5.3 LCOV_EXCL annotations on defensive paths |
 | **Toolchain** | 9/10 | ESP-IDF 6.0 / mbedtls 4.0 / picolibc / xtensa-esp-elf 15.2 — current stable LTS supported through Sep 2028; CI pinned to `espressif/idf:v6.1.1` |
 | **Documentation** | 9.5/10 | Comprehensive README with data flows, protocol spec, security analysis |
 | **Overall** | **9.1/10** | Mature IoT platform — strong security, MVVM, provisioning, persistent storage, **production-grade test coverage** and current toolchain. Limited only by minor polling/naming issues and a latent broker-side ACL bug |
@@ -87,7 +119,7 @@
 | # | Strength | Details |
 |---|----------|---------|
 | 1 | **Service pattern with Input/Output wiring** | Services declare typed dependencies as struct fields; Controller wires Observable pointers at startup, achieving compile-time dependency injection without a DI framework. All 8 services (Timer, Sensor, BLE, MQTT, LED, LCD, Command, Bridge) follow this pattern consistently |
-| 2 | **Task ownership rule** | ServiceImpl never calls `xTaskCreate`. Observable owns dispatch tasks; `esp_timer` owns periodic behavior. Concurrency management is centralized, not scattered across services |
+| 2 | **Task ownership rule** | Most services do not call `xTaskCreate` (exceptions: IoService, AtsStorageService — see Task Ownership Rule). Observable owns dispatch tasks; `esp_timer` owns periodic behavior. Concurrency management is centralized, not scattered across services |
 | 3 | **Dual-rate TimerService** | Single `esp_timer` at 100ms with counter divider for 1000ms. Services choose FastTimer or BaseTimer based on their needs. Adding a new rate is one divider counter away |
 | 4 | **Unified command pipeline** | BLE and MQTT share identical wire format (Frame + protobuf + AES-256-CCM). Single CommandCodec handles both transports |
 | 5 | **Perfect Forward Secrecy** | ECDH P-256 session keys are independent of PSK; compromised PSK does not expose past sessions. Per-connection isolation (4 slots). Duplicate KeyExchange requests rejected (prevents CPU exhaustion and session overwrite) |
@@ -107,16 +139,16 @@
 | 19 | **BLE Prepare Write rejection** | Command characteristic rejects `is_prep` writes with `ESP_GATT_REQ_NOT_SUPPORTED` and zero-length writes with `ESP_GATT_INVALID_ATTR_LEN`, preventing partial frame injection and protocol confusion |
 | 20 | **Compile-time wire size validation** | `static_assert(kMaxPayloadLen >= arcana_CmdResponse_size + CryptoEngine::kOverhead)` in CommandCodec catches payload size mismatches at compile time. Guarantees FrameCodec limit always accommodates the largest legal encrypted response |
 | 21 | **Protobuf field range validation** | Cluster and command values validated `<= 0xFF` after protobuf decode, before narrowing `static_cast`. Prevents attacker from sending `cluster=0x100` to truncate to `0x00` and bypass command dispatch |
-| 22 | **MVVM display layer** | `LcdViewModel` subscribes to Service Observables and transforms data into `LcdOutput` with per-field dirty flags (`DIRTY_SENSOR`, `DIRTY_STORAGE`, `DIRTY_TIME`, `DIRTY_TOAST`). `MainView` owns a FreeRTOS render task that blocks on `ulTaskNotifyTake` — woken only when ViewModel has new data. Clean separation: ViewModel has no rendering code; MainView has no service subscriptions. Zero idle cost (no polling) |
+| 22 | **MVVM display layer** | `MainViewModel` subscribes to Service Observables and transforms data into `LcdOutput` with per-field dirty flags (`DIRTY_SENSOR`, `DIRTY_STORAGE`, `DIRTY_TIME`, `DIRTY_TOAST`). `MainView` owns a FreeRTOS render task that blocks on `ulTaskNotifyTake` — woken only when ViewModel has new data. Clean separation: ViewModel has no rendering code; MainView has no service subscriptions. Zero idle cost (no polling) |
 | 23 | **WifiService encapsulates network** | `WifiService` abstract interface exposes `connect()`, `syncNtp()`, `isConnected()`. Replaces `protocol_examples_common` / `example_connect()` dependency. `AppContainer::run()` calls `mWifi->connect()` then `mWifi->syncNtp(10000)` before `startServices()` — explicit, readable sequencing |
 | 24 | **TOFU device provisioning** | `RegistrationService` implements Trust-On-First-Use: first boot sends `POST /api/register` to obtain MQTT credentials + `comm_key`, stored in `device.ats`. Subsequent boots load from storage. Device ID is MAC-based hex string. Credentials struct carries `mqttUser`, `mqttPass`, `mqttBroker`, `mqttPort`, `uploadToken`, `topicPrefix`, and 32-byte `commKey` |
 | 25 | **ArcanaTs time-series DB** | Custom append-only binary database. Single `.ats` file per day on SD (power-fail-safe dual-FAT exFAT, SPI), 4KB block writes, 508 records/block (DHT11 = 8 bytes/rec). Pluggable `ICipher` (ChaCha20 / AES-CTR / Null) and `IFilePort` (`ExFatFilePort` over SdFat) interfaces. CRC-32 integrity per block. Daily midnight file rotation. Permanent `device.ats` for lifecycle/credentials |
 | 26 | **Graceful storage degradation** | `AppContainer::initHAL()` calls `mStorage->init_HAL()` without `ESP_ERROR_CHECK`. If SD init fails, `mStorage` is set to `nullptr`; all subsequent storage guards (`if (mStorage)`) skip storage-dependent logic. System continues without storage — BLE, MQTT, sensor, and command pipeline unaffected |
 | 27 | **IoService button abstraction** | GPIO button state machine behind abstract interface. Button A (GPIO5 active-LOW): press+release → upload request; during upload → cancel. Button B (GPIO36 active-LOW): hold 2s → format SD. `armCancel()` / `disarmCancel()` let `AppContainer` control cancel semantics without IoService knowing upload state |
-| 28 | **SensorData fan-out expands to 4 subscribers** | `output.DataEvents` now feeds `BleTransportService` (GATT notify), `LcdViewModel` (MVVM display), `MqttTransportService` (JSON publish), and `AtsStorageService` (time-series write to SD). Adding a new subscriber is one `input.SensorDataEvents` wire in `wireServices()` |
+| 28 | **SensorData fan-out expands to 4 subscribers** | `output.DataEvents` now feeds `BleTransportService` (GATT notify), `MainViewModel` (MVVM display), `MqttTransportService` (JSON publish), and `AtsStorageService` (time-series write to SD). Adding a new subscriber is one `input.SensorDataEvents` wire in `wireServices()` |
 | 29 | **Upload-then-reconnect flow** | HTTP file upload temporarily disconnects MQTT (`mqtt->stop()`), uploads all pending `.ats` files via `HttpUploadService`, then reconnects MQTT (`mqtt->start()`). Progress updates flow through `ViewModel::showToast()` via lambda callback — upload logic in AppContainer stays transport-agnostic |
 | 30 | **Atomic Android-style layered restructure** | All 15 ESP-IDF components were collapsed into one big `main/` component organised by layer: `main/{service,transport,db,command,view,driver,core}/`. Discovery via `git log` is by feature, not by component name. Cross-layer encapsulation is enforced by code review (ESP-IDF used to enforce it via `REQUIRES`); single-component build is faster and the layout mirrors the Arcana Android app one-for-one |
-| 31 | **100% line coverage with fault injection** | 21 host-side tests (`Tests/test_*.cpp`) build under Debian gcc:16 + libmbedtls-dev. Sonar reports **100.0% line coverage (2798/2798 lines, 0 uncovered)**. Fault injection via two mechanisms: (a) `Tests/mocks/mbedtls_wrap.cpp` `__wrap_*` symbols on 13 mbedtls APIs driven by `g_fail_*` flags + counter-based `_after_n` injection; (b) `FlakyFilePort` test cipher driver with precise call-count failure points. Defensive RTOS-failure paths (queue full, mutex create, etc.) annotated with `LCOV_EXCL` per IEC 62304 §5.5.3 |
+| 31 | **Host-test coverage with fault injection** | 31 host test executables (`Tests/test_*.cpp`, 555 cases) build under Debian gcc:16 + libmbedtls-dev; lcov measured **94.2% (3564/3785 lines) on 2026-12-10** over host-linked sources only (BLE/WiFi/OTA/board glue are not compiled on host). Fault injection via two mechanisms: (a) `Tests/mocks/mbedtls_wrap.cpp` `__wrap_*` symbols on 13 mbedtls APIs driven by `g_fail_*` flags + counter-based `_after_n` injection; (b) `FlakyFilePort` test cipher driver with precise call-count failure points. Defensive RTOS-failure paths (queue full, mutex create, etc.) annotated with `LCOV_EXCL` per IEC 62304 §5.5.3 |
 | 32 | **ESP-IDF 6.0 / mbedtls 4.0 compatibility shim** | Production crypto code (`CryptoEngine`, `KeyExchangeManager`, `Esp32AesCtrCipher`, `RegistrationServiceImpl`) uses `mbedtls/private/{aes,ccm,sha256,ecdh}.h` headers behind `#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS`. Avoids the multi-day PSA Crypto API rewrite that mbedtls 4.0 nominally requires while staying officially supported via the documented escape hatch. Host tests link Debian system mbedtls 2.28 via `Tests/mocks/mbedtls/private/*.h` redirector stubs that map back to legacy public headers — same source compiles in both environments |
 | 33 | **EspRng wrapper bypasses PSA Crypto migration** | mbedtls 4.0 deleted the entire `mbedtls_entropy_*` and `mbedtls_ctr_drbg_*` API (PSA Crypto owns randomness now). `main/command/security/EspRng.hpp` provides a 10-line wrapper exposing `esp_fill_random()` (ESP32 hardware TRNG) under the legacy `int (*)(void*, unsigned char*, size_t)` f_rng callback signature. `mbedtls_ecp_gen_keypair` / `mbedtls_ecdh_compute_shared` continue to work unchanged, no PSA key handles, no `psa_crypto_init()` ceremony |
 | 34 | **Editor-side clangd config** | `.clangd` at project root pins compile flags (`CompilationDatabase: ./build`, `Remove: [-m*, -f*]`) and suppresses the `attribute_not_type_attr` false positive that picolibc's `pthread.h` triggers in clangd's strict C++11 parser. GCC build is unaffected — pure LSP-side analyzer config. Same file is consumed by Eclipse (Espressif IDF plugin), VS Code, Neovim and any other clangd-backed editor |
@@ -158,7 +190,7 @@
 | 16 | `kMaxPayloadLen` too generous (512 bytes) | Tightened to 300 bytes. Max legitimate encrypted payload = 289 bytes (277 protobuf + 12 crypto overhead). Added `static_assert` in `CommandCodec.cpp` for compile-time validation |
 | 17 | Dead code: `uploadMonTask` static function | Removed in commit `287c977`. The static `uploadMonTask` was never passed to `xTaskCreate` (the inline poll in `AppContainer::run()` is the actual implementation). Also removed unused `int clen` variable in `HttpUploadServiceImpl.cpp` |
 | 18 | `mqtt5.bin` would not build under ESP-IDF 6.0 | mbedtls 4.0 moved legacy crypto headers (`aes.h`, `ccm.h`, `ecdh.h`, `sha256.h`, `entropy.h`, `ctr_drbg.h`) into `mbedtls/private/` and gates them behind `MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS`. `mbedtls_entropy_*` and `mbedtls_ctr_drbg_*` were removed entirely. Resolved in commits `eb02a76` (firmware), `54d8f6b` (CI), `d865117` (host tests): updated 5 source files to private headers + define guard, replaced ctr_drbg with `EspRng` wrapper around `esp_fill_random()`, added `Tests/mocks/mbedtls/private/*.h` redirector stubs for system mbedtls 2.28 |
-| 19 | Host tests had no infrastructure | Built up from zero starting at commit `9e11332`. Final state: 21 host tests in Tests/, gtest framework, mbedtls fault injection via linker `--wrap`, `FlakyFilePort` for ICipher/IFilePort failure paths, Sonar reports 100.0% line coverage. Fault-injection design: counter-based `_after_n` flags for "succeed N times then fail on call N+1" patterns |
+| 19 | Host tests had no infrastructure | Built up from zero starting at commit `9e11332`. State at that time: 21 host tests in Tests/ (now 31, see Testing row), gtest framework, mbedtls fault injection via linker `--wrap`, `FlakyFilePort` for ICipher/IFilePort failure paths, Sonar then reported 100.0% line coverage (since superseded — 94.2% on 2026-12-10). Fault-injection design: counter-based `_after_n` flags for "succeed N times then fail on call N+1" patterns |
 | 20 | Daily `.ats` silently truncated at 2 GB | `VfsFilePort` used stdio `fseek/ftell` whose signed 32-bit `long` breaks past 2^31 — each day's ECG file (~2.4 GB) lost its last hours. Replaced the storage + upload read path with a raw-FatFs `FatFsFilePort` (`f_open`/`f_size`/`f_lseek`/`f_read`, `FSIZE_t` unsigned 32-bit → FAT32 4 GB single-file ceiling). Hardware-validated: a `20260609.ats` grew cleanly to 2.40 GB, decrypted intact past the 2^31 boundary. Commits `8d4ae42` (storage) + `7feb88f` (upload) |
 | 21 | DNESP32S3 had no upload-trigger button | GPIO button A is unusable on this board (GPIO5 = camera D1, phantom events) so it was disabled — leaving no way to start an upload. The four physical keys sit on the XL9555 I2C expander; bound **KEY2** (mask `0x2000`) as button A via a new `BOARD_BUTTON_A_XL9555` path in `IoServiceImpl` that polls `Xl9555::readInputs()`. The classic ESP32 (GPIO5) path is untouched. Commit `7c8b9bb` |
 | 22 | WAN uploads stalled at 0 % (PMTU blackhole) | HTTPS upload to the WAN server delivered zero body bytes while handshake + small GETs succeeded. Root cause: the site gateway's WAN MTU (1359) with no TCP MSS clamping + lwIP's lack of PMTU-blackhole detection (full-size 1480 B segments died silently). Fixed device-side with `CONFIG_LWIP_TCP_MSS=1280` + `TCP_SND_BUF/WND` 5760→46080, and a robust write loop (retry on `esp_http_client_write`==0 / EINPROGRESS, partial-write handling, `cfg.timeout_ms` 30 s→5 s). Fleet-wide fix is an MSS clamp on the gateway. Commit `9f75bc9` |
@@ -191,11 +223,11 @@
 
 | Transport | Status | Notes |
 |-----------|--------|-------|
-| **BLE GATT** | Supported | Write to 0xFF10, Notify on 0xFF11 |
-| **MQTT** | Supported | MQTTS (TLS) on `arcana.boo:8883`, LE-cert verified; binary payload on `arcana/cmd` / `arcana/rsp`. Telemetry published as JSON on `arcana/sensor` |
+| **BLE GATT** | Supported (hardware-verified only, no automated test) | Write to 0xFF10, Notify on 0xFF11 |
+| **MQTT** | Supported | MQTTS (TLS, CA-bundle verified) when `CONFIG_BROKER_URL` is `mqtts://…` such as `arcana.boo:8883` — the Kconfig default is plain `mqtt://127.0.0.1:1883`; binary payload on `arcana/cmd` / `arcana/rsp`. Telemetry published as JSON on `arcana/sensor` |
 | **HTTPS** | Supported | Registration `POST /api/register` + `.ats` upload `POST /upload/...` via nginx 443 (Bearer token, Content-Range resume) |
-| **UART** | Ready | Frame layer provides packet boundaries + CRC |
-| **TCP Raw Socket** | Ready | Frame layer provides length-delimited framing |
+| **UART** | Not implemented | No UART transport code; the frame layer (packet boundaries + CRC) could carry it |
+| **TCP Raw Socket** | Not implemented | No TCP transport code; the frame layer (length-delimited framing) could carry it |
 
 ---
 
@@ -230,7 +262,7 @@ graph TB
         P1["Application<br/>CommandRequest / CommandResponse"] --> P2["Serialization<br/>nanopb protobuf"]
         P2 --> P3["Encryption<br/>AES-256-CCM<br/>counter:4 · cipher · tag:8"]
         P3 --> P4["Framing<br/>magic:2 · ver:1 · flags:1<br/>sid:1 · len:2 · payload · crc:2"]
-        P4 --> P5["Transport<br/>BLE / MQTT / UART / TCP"]
+        P4 --> P5["Transport<br/>BLE / MQTT"]
     end
 
     Command --> P1
@@ -262,7 +294,7 @@ graph TB
 | `CommandService` | `Arcana::Command` | `CommandService` | Command pattern with protobuf + AES-256-CCM + ECDH |
 | `MqttService` | `Arcana::Mqtt` | `MqttTransportService` | MQTT5 client transport layer |
 | `RgbLed` | `Arcana::Led` | `LedService` | WS2812B RGB LED strip via RMT peripheral |
-| `OledDisplay` | `Arcana::Lcd` | `LcdService`, `LcdViewModel`, `MainView` | SSD1306 OLED I2C display + MVVM layer |
+| `OledDisplay` | `Arcana::Lcd` | `LcdService`, `MainViewModel`, `MainView` | SSD1306 OLED I2C display + MVVM layer |
 | `ArcanaTs` | `Arcana::Ats` | — | Time-series DB engine: ChaCha20/AES-CTR, CRC32, pluggable ICipher/IFilePort |
 | `AtsStorageService` | `Arcana::Storage` | `AtsStorageService` | Daily `.ats` files on SD card; sensor data + credentials persistence |
 | `WifiService` | `Arcana::Wifi` | `WifiService` | WiFi connect + SNTP sync; replaces `protocol_examples_common` |
@@ -348,8 +380,8 @@ private:
 | **MqttTransportService** | `SensorDataEvents` | `CommandEvents`, `ConnectionStatus` | esp_mqtt_client task |
 | **LedService** | `TimerEvents` | `LedObservable` | No own task; timer-driven |
 | **LcdService** | (hardware) | display handle | No own task; provides `Ssd1306` to MVVM |
-| **LcdViewModel** | `SensorData`, `StorageStats`, `BaseTimer` | `LcdOutput` (dirty-flagged) | No own task; notifies MainView render task |
-| **MainView** | `LcdViewModel*`, `Ssd1306*` | (renders to display) | Owns `"LcdView"` FreeRTOS task (2048B, blocks on notify) |
+| **MainViewModel** | `SensorData`, `StorageStats`, `BaseTimer` | `LcdOutput` (dirty-flagged) | No own task; notifies MainView render task |
+| **MainView** | `MainViewModel*`, `Ssd1306*` | (renders to display) | Owns `"LcdView"` FreeRTOS task (2048B, blocks on notify) |
 | **CommandService** | `Sensor*` | `ResponseEvents`, `KeyExchangeMgr`, `Factory` | EventQueue creates async task |
 | **CommandBridgeService** | 8 fields (BLE+MQTT+Command) | (none) | Purely reactive (subscription callbacks) |
 | **WifiService** | (none) | (none; imperative) | esp_wifi internal tasks; `connect()` + `syncNtp()` are synchronous calls |
@@ -362,7 +394,10 @@ private:
 
 ### Task Ownership Rule
 
-**ServiceImpl never calls `xTaskCreate`.** Task lifecycle is owned by:
+**Goal: ServiceImpl does not call `xTaskCreate`.** Most task lifecycle is owned by the
+mechanisms below. Current exceptions (as of 2026-12-10): `IoServiceImpl::start()` (key-poll
+task), `AtsStorageServiceImpl` (two pinned storage tasks via `xTaskCreatePinnedToCore`),
+`MainView` / `BootSplash` (render tasks) and the `RgbLed` driver (`rgb_cycle` task).
 
 | Task Source | Mechanism | Example |
 |-------------|-----------|---------|
@@ -531,7 +566,7 @@ flowchart TD
     C --> D["SensorServiceImpl<br/>subscribed in init"]
     D --> E["output.DataEvents→Notify<br/>async: SensorSvc DataEvents"]
     E --> F["BleTransportServiceImpl"]
-    E --> G["LcdViewModel<br/>(MVVM)"]
+    E --> G["MainViewModel<br/>(MVVM)"]
     E --> H["MqttTransportServiceImpl"]
     E --> I["AtsStorageServiceImpl"]
     F --> F1["BleGattServer::<br/>UpdateTemperature / UpdateHumidity"]
@@ -850,7 +885,7 @@ xx xx                 CRC-16 (LE)
 flowchart TB
     subgraph RX["RECEIVE (Decode)"]
         direction TB
-        R1["Raw bytes from BLE/MQTT/UART"]
+        R1["Raw bytes from BLE/MQTT"]
         R1 --> R2["FrameCodec::Deframe()<br/>Check magic 0xAC 0xDA · version 0x01<br/>Read flags + stream ID + length<br/>Verify CRC-16"]
         R2 --> R3["payload pointer + length + flags + streamId"]
         R3 --> R4["CommandCodec::DecodeRequest()<br/>Encrypted: session key → PSK fallback<br/>Strip counter:4, decrypt, verify tag:8<br/>Decode protobuf"]
@@ -862,7 +897,7 @@ flowchart TB
         S1["CommandResponse struct"]
         S1 --> S2["CommandCodec::EncodeResponse()<br/>Encode protobuf<br/>If encrypted: AES-256-CCM<br/>→ counter:4 · ciphertext:N · tag:8"]
         S2 --> S3["FrameCodec::Frame()<br/>Header: 0xAC 0xDA · 0x01 · flags · SID · length<br/>Copy payload · Append CRC-16"]
-        S3 --> S4["Send framed bytes via BLE/MQTT/UART"]
+        S3 --> S4["Send framed bytes via BLE/MQTT"]
     end
 ```
 
@@ -1040,7 +1075,7 @@ graph TD
 | Task | Stack | Priority | Owner | Created By |
 |------|-------|----------|-------|------------|
 | `"TimerSvc FastTimer"` | 3072 | 5 | Observable | TimerServiceImpl constructor |
-| `"TimerSvc BaseTimer"` | 2048 | 5 | Observable | TimerServiceImpl constructor |
+| `"TimerSvc BaseTimer"` | 3072 | 5 | Observable | TimerServiceImpl constructor |
 | `"sensor_0"` | 4096 (Kconfig) | 5 | ObservableSensor | ObservableSensor::Start() |
 | `"SensorSvc DataEvents"` | 2048 | 5 | Observable | SensorServiceImpl constructor |
 | `"SensorSvc ErrorEvents"` | 2048 | 5 | Observable | SensorServiceImpl constructor |
@@ -1347,7 +1382,6 @@ case Cluster::Sensor:
 7. **Encryption**: Enable `CMD_ENCRYPTION_ENABLED`, verify PSK-encrypted round-trip
 8. **Key Exchange**: Send KeyExchange (Security/0x01) with client P-256 public key, verify session-encrypted subsequent commands
 9. **Session Cleanup**: Disconnect BLE, verify session removed, next command falls back to PSK
-10. **No task leaks**: `grep -r xTaskCreate components/RgbLed/` returns nothing
 
 ### RAM budget and safe flashing
 
@@ -1392,19 +1426,19 @@ See AGENTS.md §6.
 - [x] **Per-connection session keys (4 slots)**
 - [x] **Frame Protocol (magic + version + flags + stream ID + CRC-16)**
 - [x] **RGB LED service (timer-driven, no own task)**
-- [x] **MVVM display layer (LcdViewModel + MainView, dirty-flag diffing)**
+- [x] **MVVM display layer (MainViewModel + MainView, dirty-flag diffing)**
 - [x] **WifiService (encapsulated WiFi + SNTP, no protocol_examples_common)**
-- [x] **ArcanaTs time-series DB (ChaCha20 encrypted, CRC32, daily rotation)**
+- [x] **ArcanaTs time-series DB (HW AES-256-CTR encrypted, CRC32, daily rotation)**
 - [x] **AtsStorageService (SD card sensor data, graceful degradation)**
 - [x] **IoService (GPIO buttons: upload trigger, cancel, SD format)**
 - [x] **RegistrationService (TOFU device provisioning)**
 - [x] **HttpUploadService (upload .ats files, progress callback)**
-- [x] **OTA firmware update**
+- [x] **OTA firmware update** (Experimental — plain HTTP + optional CRC32, no signature check, no automated test)
 - [ ] UART transport (frame layer ready)
 - [ ] BLE bonding & SMP pairing
-- [ ] Real hardware sensor driver (I2C/SPI)
 - [ ] Runtime statistics dashboard
-- [ ] Unit tests (component-level, host-based)
+- [ ] Host tests for BLE GATT, WiFi/SNTP and OTA (currently hardware-verified only)
+- [ ] Signed OTA images (Secure Boot / signature check)
 
 ---
 
@@ -1422,7 +1456,7 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+This project is published under the MIT License (no `LICENSE` file is committed to the repository yet).
 
 ---
 

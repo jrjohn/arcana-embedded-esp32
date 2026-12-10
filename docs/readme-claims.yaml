@@ -1,0 +1,168 @@
+# README "Features" claim -> wiring + host tests ledger, checked on every CI build
+# by arch-qube rule `readme-claims` (#23).
+# Format: https://github.com/jrjohn/arcana-arch-qube/blob/main/docs/readme-claims.md
+# Re-verified against origin/main on 2026-12-10.
+version: 1
+claims:
+  - id: service-pattern
+    readme: "Service pattern + AppContainer lifecycle"
+    wired:
+      - symbol: AppContainer
+        from: main/App.cpp
+      - TimerServiceImpl
+    tests:
+      - Tests/test_command_service.cpp
+      - InitPopulatesOutputPointers
+      - UnwiredDependenciesFailSafely
+      - SingleEspTimerDrivesFastAndDividedBaseTimer
+  - id: observable
+    readme: "Observable event system"
+    wired:
+      - symbol: Subscription
+    tests:
+      - Tests/test_observable.cpp
+      - ProcessOneAsyncEventDispatchesQueuedEvents
+      - SubscriptionAutoUnsubscribesOnScopeExit
+  - id: frame-protocol
+    readme: "Arcana Frame protocol"
+    wired:
+      - FrameCodec
+    tests:
+      - Tests/test_frame_codec.cpp
+      - DeframeFailsOnCorruptedCRC
+      - DeframeRejectsOversizedPayload
+  - id: command-pipeline
+    readme: "Encrypted command pipeline"
+    wired:
+      - CommandCodec
+      - CryptoEngine
+    tests:
+      - Tests/test_command_codec_encrypted.cpp
+      - RoundTripViaSession
+      - DecodeRejectsRandomGarbage
+  - id: ecdh-sessions
+    readme: "ECDH P-256 session keys"
+    wired:
+      - KeyExchangeManager
+    tests:
+      - Tests/test_key_exchange_manager.cpp
+      - SlotExhaustionAfterFourSessions
+      - BleAndMqttSessionsAreIndependent
+      - Tests/test_kex_failure_injection.cpp
+  - id: replay-protection
+    readme: "Replay protection"
+    wired:
+      - CryptoEngine
+    tests:
+      - DecryptRejectsReplay
+  - id: nonce-guard
+    readme: "Nonce exhaustion guard"
+    wired:
+      - CryptoEngine
+    tests:
+      - RefusesToEncryptOnceTxCounterIsExhausted
+  - id: tofu-registration
+    readme: "TOFU device registration over HTTPS"
+    wired:
+      - symbol: RegistrationServiceImpl
+        from: main/share/AppContainer.cpp
+      - VerifyServerPubSignature
+    tests:
+      - Tests/test_registration_service.cpp
+      - ServerAuthValidSignatureRegisters
+      - ServerAuthTamperedServerPubRejected
+      - ServerAuthSignatureForOtherDeviceRejected
+      - ServerAuthMissingServerPubRejected
+  - id: arcanats
+    readme: "ArcanaTs time-series DB"
+    wired:
+      - ArcanaTsDb
+      - Esp32AesCtrCipher
+    tests:
+      - Tests/test_arcana_ts_db.cpp
+      - EncryptDecryptRoundTrip
+  - id: dual-fat
+    readme: "Power-fail-safe dual-FAT exFAT storage"
+    wired:
+      - reconcileFile
+    tests:
+      - Tests/test_dualfat_reconcile.cpp
+      - HealsFreeButReferenced
+  - id: https-upload
+    readme: "HTTPS upload with resume"
+    wired:
+      - symbol: HttpUploadServiceImpl
+        from: main/share/AppContainer.cpp
+    tests:
+      - Tests/test_http_upload_service.cpp
+      - UploadFileResumesFromServerOffset
+      - UploadFileSizeMatchesServerSizeSkipsUpload
+  - id: mvvm-display
+    readme: "MVVM display layer"
+    wired:
+      - symbol: MainViewModel
+        from: main/share/AppContainer.cpp
+    tests:
+      - Tests/test_lcd_viewmodel.cpp
+      - Tests/test_main_view.cpp
+      - AllInputsCombineDirtyFlags
+  - id: mqtt-transport
+    readme: "MQTT 5 command transport"
+    wired:
+      - symbol: MqttTransportServiceImpl
+        from: main/share/AppContainer.cpp
+    tests:
+      - Tests/test_mqtt_transport_service.cpp
+      - CommandTopicFrameIsCopiedIntoCommandEvent
+      - OtherTopicsAndPrefixesAreIgnored
+      - OversizeCommandIsDropped
+      - StartPassesBrokerUrlWithCertBundleAndMqtt5
+  - id: timer-service
+    readme: "Dual-rate TimerService"
+    wired:
+      - symbol: TimerServiceImpl
+        from: main/share/AppContainer.cpp
+    tests:
+      - Tests/test_timer_service.cpp
+      - SingleEspTimerDrivesFastAndDividedBaseTimer
+  - id: io-service
+    readme: "IoService buttons"
+    wired:
+      - symbol: IoServiceImpl
+        from: main/share/AppContainer.cpp
+    tests:
+      - Tests/test_io_service.cpp
+      - ButtonAPressReleaseRequestsUpload
+      - ButtonADuringUploadRequestsCancel
+      - ButtonBHeldTwoSecondsRequestsFormat
+      - ButtonABounceShorterThanDebounceIsIgnored
+  - id: freeze-guard
+    readme: "Task-watchdog freeze guard"
+    wired:
+      - symbol: FreezeGuardServiceImpl
+        from: main/share/AppContainer.cpp
+    tests:
+      - Tests/test_freeze_guard_service.cpp
+      - WatchFeedPauseResumeDrivesTheWatchdog
+      - PrintsFreezeLineAfterWatchdogReset
+  - id: esp32s3-board
+    readme: "ESP32-S3 board support (DNESP32S3)"
+    wired:
+      - Xl9555
+      - TsensSensor
+    tests:
+      - Tests/test_xl9555.cpp
+      - Tests/test_tsens_sensor.cpp
+  - id: ble-gatt
+    readme: "BLE GATT server/client"
+    status: experimental
+    tests: []
+  - id: wifi-sntp
+    readme: "WiFi + SNTP service"
+    status: experimental
+    tests: []
+  - id: ota
+    readme: "OTA firmware update"
+    status: experimental
+    tests: []
+non_features: []
