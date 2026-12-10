@@ -14,6 +14,7 @@
 #include "OtaUrl.hpp"
 #include "FirmwareVersion.hpp"
 #include "CompanyKey.hpp"
+#include "FirmwareKey.hpp"
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -221,8 +222,29 @@ TEST(OtaGate, ToolFixtureVerifiesOnDevice) {
     std::vector<uint8_t> blob = img;
     blob.insert(blob.end(), kToolTrailer, kToolTrailer + 128);
     EXPECT_TRUE(deviceAccepts(blob, 0, kToolPub, "esp32"));
-    // Devices trust only the company key: the test key is rejected.
-    EXPECT_FALSE(deviceAccepts(blob, 0, Arcana::Crypto::kCompanyPub, "esp32"));
+    // Devices trust only the firmware key: the test key is rejected.
+    EXPECT_FALSE(deviceAccepts(blob, 0, Arcana::Crypto::kFirmwarePub, "esp32"));
+}
+
+TEST(OtaGate, ImageSignedWithCompanyKeyIsRejected) {
+    // Registration (company) key and firmware key are separate trust anchors: an image
+    // signed by the company test key must not pass the firmware anchor.
+    static Signer companyTest("company-test");
+    auto img = companyTest.sign(sampleImage(), 1005003, "esp32");
+    EXPECT_FALSE(deviceAccepts(img, 0, trusted().pub));
+    EXPECT_TRUE(deviceAccepts(img, 0, companyTest.pub));   // control: the image itself is valid
+}
+
+TEST(OtaGate, FirmwarePubIsTheReleaseKeyAndDistinctFromCompanyKey) {
+    const char* hex =
+        "abda1506a810be9c451abe95feecdaf467fe61d77909aa232a50cf8a397a5d1c"
+        "931a613f7c1dba268e64f4407ec0bbca5a079482edce14308a4c81a8392455b2";
+    for (int i = 0; i < 64; ++i) {
+        unsigned v = 0;
+        sscanf(hex + 2 * i, "%2x", &v);
+        EXPECT_EQ(Arcana::Crypto::kFirmwarePub[i], (uint8_t)v) << "byte " << i;
+    }
+    EXPECT_NE(memcmp(Arcana::Crypto::kFirmwarePub, Arcana::Crypto::kCompanyPub, 64), 0);
 }
 
 TEST(OtaGate, VerifierEdgeCases) {

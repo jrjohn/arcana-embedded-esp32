@@ -21,7 +21,7 @@ namespace Command {
  *   uint8   hostLen, host[hostLen]   bare hostname/IP — downloaded over https only
  *   uint8   pathLen, path[pathLen]
  *
- * Whatever the CRC field says, the image must carry a valid company signature
+ * Whatever the CRC field says, the image must carry a valid firmware-key signature
  * (FirmwareSignature.hpp) and a newer version before the boot partition is switched.
  *
  * Responds kStatusOk immediately ("update started") — the download runs in

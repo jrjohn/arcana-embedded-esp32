@@ -9,7 +9,7 @@ namespace Arcana {
  *
  * ESP32 implementation uses native esp_ota_ops + esp_http_client (https,
  * CA-bundle verified) to download and flash firmware directly (no SD card
- * staging). The image must carry a valid company signature trailer
+ * staging). The image must carry a valid firmware-key signature trailer
  * (command/security/FirmwareSignature.hpp) and a newer version, otherwise the
  * boot partition is not switched.
  */

@@ -1,6 +1,6 @@
 
 #include "impl/OtaServiceImpl.hpp"
-#include "CompanyKey.hpp"
+#include "FirmwareKey.hpp"
 #include "FirmwareSignature.hpp"
 #include "FirmwareVersion.hpp"
 #include "OtaUrl.hpp"
@@ -151,7 +151,7 @@ bool OtaServiceImpl::startUpdate(const char* host, uint16_t port,
     }
 
     // Signature + board + version — must pass before the boot partition changes.
-    Ota::VerifyResult vr = sVerifier.finish(Crypto::kCompanyPub, CONFIG_IDF_TARGET,
+    Ota::VerifyResult vr = sVerifier.finish(Crypto::kFirmwarePub, CONFIG_IDF_TARGET,
                                             kRunningVersion, kAllowDowngrade);
     if (vr != Ota::VerifyResult::Ok) {
         ESP_LOGE(TAG, "Image rejected: verify=%u version=%lu running=%lu",
