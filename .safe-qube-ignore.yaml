@@ -1,0 +1,56 @@
+# 逐條豁免:safe-qube 0.8.4 比對 NVD 時忽略 CPE 內的確切版本(cpe:...:esp-idf:5.5.4:...),
+# 沒有版本範圍(fix=none)就當成「所有版本受影響」。esp-idf 6.1.1 已是最新穩定版,無可升級。
+# 規則錯誤已回報;safe-qube 修好後刪掉本檔。到期日到了會自動失效。
+ignore:
+  - id: CVE-2025-52471
+    path: docker-compose.ci.yml
+    reason: "誤判 — NVD CPE 只列舊版確切版本(5.x),描述的修補已含在 6.x"
+    expires: 2027-03-10
+  - id: CVE-2026-45328
+    path: docker-compose.ci.yml
+    reason: "誤判 — NVD CPE 只列 esp-idf 5.5.4 與 6.0;我們用 6.1.1"
+    expires: 2027-03-10
+  - id: CVE-2026-45329
+    path: docker-compose.ci.yml
+    reason: "誤判 — NVD CPE 只列 esp-idf 5.5.4 與 6.0;我們用 6.1.1"
+    expires: 2027-03-10
+  - id: CVE-2026-45541
+    path: docker-compose.ci.yml
+    reason: "誤判 — NVD CPE 只列 5.2.6/5.3.5/5.4.4/5.5.x 確切版本;我們用 6.1.1"
+    expires: 2027-03-10
+  - id: CVE-2026-45542
+    path: docker-compose.ci.yml
+    reason: "誤判 — NVD CPE 只列 5.2.6/5.3.5/5.4.4/5.5.x 確切版本;我們用 6.1.1"
+    expires: 2027-03-10
+  - id: CVE-2026-25532
+    path: docker-compose.ci.yml
+    reason: "誤判 — NVD CPE 只列 5.2–5.5 確切版本;我們用 6.1.1"
+    expires: 2027-03-10
+  - id: CVE-2025-68473
+    path: docker-compose.ci.yml
+    reason: "誤判 — NVD CPE 只列 5.2–5.5.1 確切版本;我們用 6.1.1"
+    expires: 2027-03-10
+  - id: CVE-2025-68474
+    path: docker-compose.ci.yml
+    reason: "誤判 — NVD CPE 只列 5.2–5.5.1 確切版本;我們用 6.1.1"
+    expires: 2027-03-10
+  - id: CVE-2024-53406
+    path: docker-compose.ci.yml
+    reason: "誤判 — NVD CPE 只列 esp-idf 5.3.0;我們用 6.1.1"
+    expires: 2027-03-10
+  - id: CVE-2024-51428
+    path: docker-compose.ci.yml
+    reason: "誤判 — NVD CPE 只列 esp-idf 5.3.0;我們用 6.1.1"
+    expires: 2027-03-10
+  - id: CVE-2024-33453
+    path: docker-compose.ci.yml
+    reason: "誤判 — NVD CPE 只列舊版確切版本;我們用 6.1.1"
+    expires: 2027-03-10
+  - id: CVE-2022-24893
+    path: docker-compose.ci.yml
+    reason: "誤判 — 2022 年 BT mesh 漏洞,4.x 已修;我們用 6.1.1"
+    expires: 2027-03-10
+  - id: CVE-2017-14032
+    path: docker-compose.ci.yml (esp-idf 6.1.1)
+    reason: "誤判 — 2017 年 mbedtls 漏洞,2.6.0 已修;ESP-IDF 6.1.1 內建 mbedtls 4.1.1"
+    expires: 2027-03-10
