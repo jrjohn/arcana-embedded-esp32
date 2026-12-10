@@ -1,7 +1,7 @@
 FROM gcc:16
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    cmake ninja-build git lcov ca-certificates python3 python3-pip \
+    cmake ninja-build git lcov ca-certificates python3 python3-pip python3-cryptography \
     libmbedtls-dev \
     && pip3 install lcov_cobertura --break-system-packages \
     && rm -rf /var/lib/apt/lists/*
@@ -20,6 +20,7 @@ RUN cmake --build Tests/build -- -j$(nproc)
 RUN cd Tests/build && ctest --output-on-failure --timeout 30
 
 # tools/flash-safe.py: argument handling, dry run, boot-log verdicts (no board needed).
+# tools/sign_firmware.py: OTA signature trailer format and verification mirror.
 RUN python3 -m unittest discover -s tools/tests -v
 
 # Generate lcov → filter → convert to Cobertura XML
