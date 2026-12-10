@@ -37,6 +37,15 @@ endmenu
 
 menu "Arcana OTA Configuration"
 
+    config ARCANA_OTA_ALLOW_DOWNGRADE
+        bool "DEVELOPMENT ONLY: accept signed OTA images that are not newer"
+        default n
+        help
+            OTA images must carry a valid company signature and a version greater
+            than the running firmware. Enabling this lets a signed image with an
+            equal or older version be installed (for bench re-flashing). Never
+            enable in a release build. The signature is always checked.
+
     config EXAMPLE_FIRMWARE_UPG_URL
         string "Firmware Upgrade URL"
         default "https://192.0.2.10:8070/hello-world.bin"
