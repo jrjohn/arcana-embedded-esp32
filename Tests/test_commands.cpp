@@ -75,6 +75,11 @@ TEST(OtaCommandsTest, ParseRejectsMalformed) {
 
     buf[10] = 200;                                                      // hostLen overflow
     EXPECT_FALSE(OtaUpdateCommand::ParsePayload(buf, len, p));
+
+    len = buildOtaPayload(buf, "http://h", "/fw.bin", 80, 0, 0);        // scheme in host
+    EXPECT_FALSE(OtaUpdateCommand::ParsePayload(buf, len, p));
+    len = buildOtaPayload(buf, "host", "fw.bin", 80, 0, 0);             // relative path
+    EXPECT_FALSE(OtaUpdateCommand::ParsePayload(buf, len, p));
 }
 
 TEST(OtaCommandsTest, StartRejectsWhenBusyOrUnwired) {
@@ -128,9 +133,10 @@ TEST(OtaCommandsTest, GetProgressReportsState) {
 
     auto rsp = cmd.Execute(req);
     EXPECT_EQ(rsp.Status, kStatusOk);
-    EXPECT_EQ(rsp.PayloadLen, 2);
+    EXPECT_EQ(rsp.PayloadLen, 3);
     EXPECT_EQ(rsp.Payload[0], 1);
     EXPECT_EQ(rsp.Payload[1], 42);
+    EXPECT_EQ(rsp.Payload[2], Arcana::OtaService::kErrNone);
 
     GetOtaProgressCommand unwired(nullptr);
     EXPECT_EQ(unwired.Execute(req).Status, kStatusError);

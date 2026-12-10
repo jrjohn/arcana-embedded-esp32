@@ -2,6 +2,7 @@
 
 #include "ICommand.hpp"
 #include "OtaService.hpp"
+#include "OtaUrl.hpp"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -15,10 +16,13 @@ namespace Command {
  *
  * Payload (little-endian, total <= kMaxRequestPayload):
  *   uint16  port
- *   uint32  expectedSize    (0 = don't verify)
- *   uint32  expectedCrc32   (0 = don't verify)
- *   uint8   hostLen, host[hostLen]
+ *   uint32  expectedSize    (0 = don't check size up front)
+ *   uint32  expectedCrc32   (transport check only; 0 = skip CRC)
+ *   uint8   hostLen, host[hostLen]   bare hostname/IP — downloaded over https only
  *   uint8   pathLen, path[pathLen]
+ *
+ * Whatever the CRC field says, the image must carry a valid firmware-key signature
+ * (FirmwareSignature.hpp) and a newer version before the boot partition is switched.
  *
  * Responds kStatusOk immediately ("update started") — the download runs in
  * its own task because a successful update ends in esp_restart(), so a
@@ -61,7 +65,8 @@ public:
         out.path[pathLen] = '\0';
 
         if (out.port == 0) return false;
-        return true;
+        char url[192];
+        return Ota::BuildHttpsUrl(out.host, out.port, out.path, url, sizeof(url));
     }
 
     CommandResponse Execute(const CommandRequest& request) override {
@@ -119,7 +124,8 @@ private:
 
 /**
  * Ota::GetProgress — poll update state.
- * Response payload: uint8 active, uint8 progressPercent.
+ * Response payload: uint8 active, uint8 progressPercent, uint8 lastError
+ * (OtaService::Error, 0 = none).
  */
 class GetOtaProgressCommand : public ICommand {
 public:
@@ -140,7 +146,8 @@ public:
         rsp.Status = kStatusOk;
         rsp.Payload[0] = mOta->isActive() ? 1 : 0;
         rsp.Payload[1] = mOta->getProgress();
-        rsp.PayloadLen = 2;
+        rsp.Payload[2] = mOta->getLastError();
+        rsp.PayloadLen = 3;
         return rsp;
     }
 

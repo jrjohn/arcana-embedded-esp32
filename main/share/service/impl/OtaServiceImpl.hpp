@@ -14,12 +14,15 @@ public:
 
     uint8_t getProgress() const override { return mProgress; }
     bool isActive() const override { return mActive; }
+    uint8_t getLastError() const override { return mLastError; }
 
 private:
     OtaServiceImpl() = default;
+    bool fail(uint8_t err);
 
     volatile uint8_t mProgress = 0;
     volatile bool mActive = false;
+    volatile uint8_t mLastError = kErrNone;
 };
 
 } // namespace Arcana

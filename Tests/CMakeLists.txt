@@ -465,6 +465,25 @@ if(MBEDTLS_INCLUDE_DIR AND MBEDCRYPTO_LIB)
         add_test(NAME test_kex_failure_injection COMMAND test_kex_failure_injection)
     endif()
 
+    # ── test_firmware_signature: OTA signature trailer / version / URL gate.
+    #    -DARCANA_OTA_CONTROL_OLD=ON builds the pre-fix acceptance rule (control run).
+    find_package(ZLIB REQUIRED)
+    add_executable(test_firmware_signature test_firmware_signature.cpp)
+    target_include_directories(test_firmware_signature PRIVATE
+        ${COMMON_INCS}
+        ${MBEDTLS_INCLUDE_DIR}
+    )
+    target_compile_options(test_firmware_signature PRIVATE ${MBEDTLS_COMPAT_FLAGS})
+    if(ARCANA_OTA_CONTROL_OLD)
+        target_compile_definitions(test_firmware_signature PRIVATE ARCANA_OTA_CONTROL_OLD)
+    endif()
+    target_link_libraries(test_firmware_signature PRIVATE
+        GTest::gtest_main
+        ${MBEDCRYPTO_LIB}
+        ZLIB::ZLIB
+    )
+    add_test(NAME test_firmware_signature COMMAND test_firmware_signature)
+
     # ── test_registration_service (Phase D — needs http_client + storage stubs)
     add_executable(test_registration_service
         test_registration_service.cpp
