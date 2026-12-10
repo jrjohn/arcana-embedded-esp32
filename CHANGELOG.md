@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.3](https://github.com/jrjohn/arcana-embedded-esp32/compare/v1.5.2...v1.5.3) (2026-12-10)
+
+
+### Bug Fixes
+
+* **ota:** OTA 加上韌體簽章驗證並改走 HTTPS ([#54](https://github.com/jrjohn/arcana-embedded-esp32/issues/54)) ([c4c0f70](https://github.com/jrjohn/arcana-embedded-esp32/commit/c4c0f7033db49c3bbe488450e0e4a17ae2ac235a))
+
 ## [1.5.2](https://github.com/jrjohn/arcana-embedded-esp32/compare/v1.5.1...v1.5.2) (2026-12-09)
 
 
