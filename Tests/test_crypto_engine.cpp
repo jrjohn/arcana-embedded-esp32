@@ -269,3 +269,30 @@ TEST(CryptoEngineTest, ConstantsMatchSpec) {
     EXPECT_EQ(CryptoEngine::kCounterLen, 4u);
     EXPECT_EQ(CryptoEngine::kOverhead, 12u);
 }
+
+// ── Nonce exhaustion guard (README: "TX counter checked against UINT32_MAX") ──
+namespace Arcana { namespace Command {
+struct CryptoEngineTestPeer {
+    static void setTxCounter(CryptoEngine& e, uint32_t v) { e.mTxCounter = v; }
+};
+}} // namespace Arcana::Command
+
+TEST(CryptoEngineNonceGuard, RefusesToEncryptOnceTxCounterIsExhausted) {
+    CryptoEngine engine;
+    uint8_t key[CryptoEngine::kKeyLen];
+    makeTestKey(key);
+    ASSERT_EQ(engine.Init(key), ESP_OK);
+
+    const uint8_t plain[4] = {1, 2, 3, 4};
+    uint8_t out[64];
+    size_t outLen = 0;
+
+    // Last usable counter value still encrypts...
+    CryptoEngineTestPeer::setTxCounter(engine, UINT32_MAX - 1);
+    ASSERT_TRUE(engine.Encrypt(plain, sizeof(plain), out, sizeof(out), outLen));
+    EXPECT_EQ(out[0], 0xFE);
+    EXPECT_EQ(out[3], 0xFF);
+    // ...then the counter sits at UINT32_MAX and every further encrypt is refused.
+    EXPECT_FALSE(engine.Encrypt(plain, sizeof(plain), out, sizeof(out), outLen));
+    EXPECT_FALSE(engine.Encrypt(plain, sizeof(plain), out, sizeof(out), outLen));
+}

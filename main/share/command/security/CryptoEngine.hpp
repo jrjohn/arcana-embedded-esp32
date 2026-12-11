@@ -42,6 +42,8 @@ public:
     static bool HexToKey(const char* hex, uint8_t key[kKeyLen]);
 
 private:
+    friend struct CryptoEngineTestPeer;  // host tests: seed the TX counter (nonce guard)
+
     static constexpr size_t kNoncePrefixLen = 9;
     static constexpr size_t kNonceLen = kNoncePrefixLen + kCounterLen; // 13
 

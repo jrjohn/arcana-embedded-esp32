@@ -640,3 +640,41 @@ add_test(NAME test_log            COMMAND test_log)
 add_test(NAME test_arcana_ts_db   COMMAND test_arcana_ts_db)
 add_test(NAME test_lcd_viewmodel  COMMAND test_lcd_viewmodel)  # demo
 add_test(NAME test_main_view      COMMAND test_main_view)  # demo
+
+# ── Service/transport host tests (README "Features" claims, docs/readme-claims.yaml) ──
+# test_timer_service: real TimerServiceImpl over the recording esp_timer stub.
+add_executable(test_timer_service
+    test_timer_service.cpp
+    ${SVC_IMPL_DIR}/TimerServiceImpl.cpp
+)
+target_include_directories(test_timer_service PRIVATE ${SVC_INC} ${COMMON_INCS})
+target_compile_definitions(test_timer_service PRIVATE
+    CONFIG_TIMER_FAST_INTERVAL_MS=100 CONFIG_TIMER_BASE_INTERVAL_MS=1000)
+target_link_libraries(test_timer_service PRIVATE GTest::gtest_main esp_stubs)
+add_test(NAME test_timer_service COMMAND test_timer_service)
+
+# test_io_service: real IoServiceImpl (classic ESP32 board keys). SVC_INC goes
+# first so "impl/IoServiceImpl.hpp" resolves to the real header, not the
+# mocks/impl stub other tests use.
+add_executable(test_io_service
+    test_io_service.cpp
+    ${SVC_IMPL_DIR}/IoServiceImpl.cpp
+)
+target_include_directories(test_io_service BEFORE PRIVATE ${SVC_INC} ${MAIN_DIR}/esp32)
+target_include_directories(test_io_service PRIVATE ${COMMON_INCS})
+target_link_libraries(test_io_service PRIVATE GTest::gtest_main esp_stubs)
+add_test(NAME test_io_service COMMAND test_io_service)
+
+# test_mqtt_transport_service: real MqttTransportServiceImpl over a recording
+# esp-mqtt stub (mocks/mqtt_client.h).
+add_executable(test_mqtt_transport_service
+    test_mqtt_transport_service.cpp
+    ${MAIN_DIR}/share/transport/mqtt/impl/MqttTransportServiceImpl.cpp
+    mocks/mqtt_client_stub.cpp
+)
+target_include_directories(test_mqtt_transport_service PRIVATE
+    ${MAIN_DIR}/share/transport/mqtt ${COMMON_INCS})
+target_compile_definitions(test_mqtt_transport_service PRIVATE
+    CONFIG_BROKER_URL="mqtts://arcana.boo:8883" CONFIG_MQTT_SVC_CMD_TOPIC="arcana/cmd")
+target_link_libraries(test_mqtt_transport_service PRIVATE GTest::gtest_main esp_stubs)
+add_test(NAME test_mqtt_transport_service COMMAND test_mqtt_transport_service)
