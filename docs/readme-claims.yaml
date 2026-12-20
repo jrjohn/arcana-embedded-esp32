@@ -162,7 +162,19 @@ claims:
     status: experimental
     tests: []
   - id: ota
-    readme: "OTA firmware update"
-    status: experimental
-    tests: []
+    readme: "Signed A/B OTA firmware update"
+    wired:
+      - symbol: OtaServiceImpl
+        from: main/share/AppContainer.cpp
+      - symbol: confirmRunningImage
+        from: main/share/AppContainer.cpp
+    tests:
+      - Tests/test_ota_service.cpp
+      - SignedNewerImageIsFlashedAndActivated
+      - TamperedImageIsRejectedAndNotActivated
+      - ImageSignedByOtherKeyIsRejected
+      - ConnectionDropMidDownloadAbortsAndKeepsOldImage
+      - FlashWriteErrorAbortsAndKeepsOldImage
+      - PendingImageIsConfirmedAfterCleanStart
+      - Tests/test_firmware_signature.cpp
 non_features: []

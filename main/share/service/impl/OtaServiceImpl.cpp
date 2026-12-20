@@ -11,6 +11,8 @@
 #include "esp_crt_bundle.h"
 #include "esp_system.h"
 #include "esp_rom_crc.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include <cstring>
 #include <cstdio>
 
@@ -33,8 +35,21 @@ Ota::ImageVerifier sVerifier;
 } // namespace
 
 OtaServiceImpl& OtaServiceImpl::getInstance() {
-    static OtaServiceImpl sInstance;
+    static OtaServiceImpl sInstance(Crypto::kFirmwarePub);
     return sInstance;
+}
+
+bool OtaServiceImpl::confirmRunningImage() {
+    const esp_partition_t* running = esp_ota_get_running_partition();
+    esp_ota_img_states_t state;
+    if (running &&
+        esp_ota_get_state_partition(running, &state) == ESP_OK &&
+        state == ESP_OTA_IMG_PENDING_VERIFY &&
+        esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
+        ESP_LOGI(TAG, "OTA image verified — rollback cancelled");
+        return true;
+    }
+    return false;
 }
 
 bool OtaServiceImpl::fail(uint8_t err) {
@@ -151,7 +166,7 @@ bool OtaServiceImpl::startUpdate(const char* host, uint16_t port,
     }
 
     // Signature + board + version — must pass before the boot partition changes.
-    Ota::VerifyResult vr = sVerifier.finish(Crypto::kFirmwarePub, CONFIG_IDF_TARGET,
+    Ota::VerifyResult vr = sVerifier.finish(mTrustedPub, CONFIG_IDF_TARGET,
                                             kRunningVersion, kAllowDowngrade);
     if (vr != Ota::VerifyResult::Ok) {
         ESP_LOGE(TAG, "Image rejected: verify=%u version=%lu running=%lu",

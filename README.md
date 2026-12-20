@@ -8,7 +8,7 @@
   <img src=".github/badges/crypto-aes-256-ccm-ecdh-8b5cf6-d21b7418.svg" alt="Crypto">
   <img src=".github/badges/license-mit-green-544c7119.svg" alt="License">
   <br>
-  <img src=".github/badges/tests-31-31-passing-brightgreen.svg" alt="Tests: 31/31 host test executables (555 cases), 2026-12-10">
+  <img src=".github/badges/tests-33-33-passing-brightgreen.svg" alt="Tests: 33/33 host test executables (592 cases), 2026-12-20">
   <img src=".github/badges/coverage-94-2-lines-brightgreen.svg" alt="Coverage: 94.2% lines of host-test-linked sources, 2026-12-10">
   <img src=".github/badges/architecture-rating-9-1-10-blue-svg-394e4083.svg" alt="Architecture Rating">
 </p>
@@ -75,9 +75,9 @@ were exercised on hardware only, so treat them as unverified.
 - **IoService buttons** — debounced keys: press+release = upload, during upload = cancel, hold 2 s = format SD
 - **Task-watchdog freeze guard** — long loops feed the TWDT; last stage reported after reset
 - **ESP32-S3 board support (DNESP32S3)** — XL9555 IO expander + internal die-temperature sensor drivers
-- **BLE GATT server/client** (Experimental — hardware-verified only, no automated test) — Environmental Sensing 0x181A, command Write 0xFF10 / Notify 0xFF11
-- **WiFi + SNTP service** (Experimental — hardware-verified only, no automated test)
-- **OTA firmware update** (Experimental — no automated test; downloads over plain HTTP and checks only an optional CRC32, no signature — do not expose in production)
+- **BLE GATT server/client** (Experimental — hardware-verified only, no automated test: it drives the Bluedroid GATT stack directly and has no host seam yet) — Environmental Sensing 0x181A, command Write 0xFF10 / Notify 0xFF11
+- **WiFi + SNTP service** (Experimental — hardware-verified only, no automated test: it drives `esp_wifi`/`esp_sntp` directly and has no host seam yet)
+- **Signed A/B OTA firmware update** — https download (CA bundle), ECDSA-P256 signature trailer bound to board + version (`tools/sign_firmware.py`), downgrade refused; the boot slot is switched only after the signature, hash, version and IDF image check all pass, and any download/flash/verify failure aborts with the running slot unchanged; a new image is confirmed only after a clean start (`confirmRunningImage`), otherwise the bootloader rolls back. *Needs hardware to verify (not covered by CI):* real Wi-Fi/TLS download, the actual reboot into the new slot, and the bootloader rollback after a crash on first boot
 
 Not implemented: UART and raw TCP transports (the frame layer would carry them, but no
 transport code exists).
@@ -105,7 +105,7 @@ transport code exists).
 | **Storage / Persistence** | 8/10 | ArcanaTs time-series DB, **HW AES-256-CTR** (`Esp32AesCtrCipher`, both ESP32 + ESP32-S3 have AES accelerators; ChaCha20 is the STM32-only path) + CRC32; storage is **power-fail-safe dual-FAT exFAT** (vendored SdFat over ESP-IDF sdspi block I/O) — abrupt power loss can never leave the card unmountable, and a single `.ats` is no longer capped at 4 GB; legacy single-FAT cards auto-migrate on boot; optional SD; graceful degradation |
 | **Resource Efficiency** | 7/10 | ~12 async Observable tasks; MVVM render via task notification (zero idle cost); ESP-IDF 6.0 picolibc shrinks libc footprint |
 | **Thread Safety** | 8/10 | Mutex-protected crypto sessions; std::string in queue (High issue) |
-| **Testing** | 9/10 | 31 host test executables (555 gtest cases), all passing; **94.2% line coverage (3564/3785 lines)** measured 2026-12-10 by `Dockerfile.test` lcov — the denominator is only the sources linked into host tests: BLE GATT, WiFi/SNTP, OTA and the board/AppContainer glue are not built on host and not counted. mbedtls fault-injection via linker `--wrap`, FlakyFilePort precise call-count injection, IEC 62304 §5.5.3 LCOV_EXCL annotations on defensive paths |
+| **Testing** | 9/10 | 33 host test executables (592 gtest cases), all passing; **94.3% line coverage (3751/3976 lines)** measured 2026-12-20 by `Dockerfile.test` lcov — the denominator is only the sources linked into host tests: BLE GATT, WiFi/SNTP and the board/AppContainer glue are not built on host and not counted (`OtaServiceImpl` is, against fake HTTP + a fake two-slot flash). mbedtls fault-injection via linker `--wrap`, FlakyFilePort precise call-count injection, IEC 62304 §5.5.3 LCOV_EXCL annotations on defensive paths |
 | **Toolchain** | 9/10 | ESP-IDF 6.0 / mbedtls 4.0 / picolibc / xtensa-esp-elf 15.2 — current stable LTS supported through Sep 2028; CI pinned to `espressif/idf:v6.1.1` |
 | **Documentation** | 9.5/10 | Comprehensive README with data flows, protocol spec, security analysis |
 | **Overall** | **9.1/10** | Mature IoT platform — strong security, MVVM, provisioning, persistent storage, **production-grade test coverage** and current toolchain. Limited only by minor polling/naming issues and a latent broker-side ACL bug |
@@ -148,7 +148,7 @@ transport code exists).
 | 28 | **SensorData fan-out expands to 4 subscribers** | `output.DataEvents` now feeds `BleTransportService` (GATT notify), `MainViewModel` (MVVM display), `MqttTransportService` (JSON publish), and `AtsStorageService` (time-series write to SD). Adding a new subscriber is one `input.SensorDataEvents` wire in `wireServices()` |
 | 29 | **Upload-then-reconnect flow** | HTTP file upload temporarily disconnects MQTT (`mqtt->stop()`), uploads all pending `.ats` files via `HttpUploadService`, then reconnects MQTT (`mqtt->start()`). Progress updates flow through `ViewModel::showToast()` via lambda callback — upload logic in AppContainer stays transport-agnostic |
 | 30 | **Atomic Android-style layered restructure** | All 15 ESP-IDF components were collapsed into one big `main/` component organised by layer: `main/{service,transport,db,command,view,driver,core}/`. Discovery via `git log` is by feature, not by component name. Cross-layer encapsulation is enforced by code review (ESP-IDF used to enforce it via `REQUIRES`); single-component build is faster and the layout mirrors the Arcana Android app one-for-one |
-| 31 | **Host-test coverage with fault injection** | 31 host test executables (`Tests/test_*.cpp`, 555 cases) build under Debian gcc:16 + libmbedtls-dev; lcov measured **94.2% (3564/3785 lines) on 2026-12-10** over host-linked sources only (BLE/WiFi/OTA/board glue are not compiled on host). Fault injection via two mechanisms: (a) `Tests/mocks/mbedtls_wrap.cpp` `__wrap_*` symbols on 13 mbedtls APIs driven by `g_fail_*` flags + counter-based `_after_n` injection; (b) `FlakyFilePort` test cipher driver with precise call-count failure points. Defensive RTOS-failure paths (queue full, mutex create, etc.) annotated with `LCOV_EXCL` per IEC 62304 §5.5.3 |
+| 31 | **Host-test coverage with fault injection** | 33 host test executables (`Tests/test_*.cpp`, 592 cases) build under Debian gcc:16 + libmbedtls-dev; lcov measured **94.3% (3751/3976 lines) on 2026-12-20** over host-linked sources only (BLE/WiFi/board glue are not compiled on host). Fault injection via two mechanisms: (a) `Tests/mocks/mbedtls_wrap.cpp` `__wrap_*` symbols on 13 mbedtls APIs driven by `g_fail_*` flags + counter-based `_after_n` injection; (b) `FlakyFilePort` test cipher driver with precise call-count failure points. Defensive RTOS-failure paths (queue full, mutex create, etc.) annotated with `LCOV_EXCL` per IEC 62304 §5.5.3 |
 | 32 | **ESP-IDF 6.0 / mbedtls 4.0 compatibility shim** | Production crypto code (`CryptoEngine`, `KeyExchangeManager`, `Esp32AesCtrCipher`, `RegistrationServiceImpl`) uses `mbedtls/private/{aes,ccm,sha256,ecdh}.h` headers behind `#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS`. Avoids the multi-day PSA Crypto API rewrite that mbedtls 4.0 nominally requires while staying officially supported via the documented escape hatch. Host tests link Debian system mbedtls 2.28 via `Tests/mocks/mbedtls/private/*.h` redirector stubs that map back to legacy public headers — same source compiles in both environments |
 | 33 | **EspRng wrapper bypasses PSA Crypto migration** | mbedtls 4.0 deleted the entire `mbedtls_entropy_*` and `mbedtls_ctr_drbg_*` API (PSA Crypto owns randomness now). `main/command/security/EspRng.hpp` provides a 10-line wrapper exposing `esp_fill_random()` (ESP32 hardware TRNG) under the legacy `int (*)(void*, unsigned char*, size_t)` f_rng callback signature. `mbedtls_ecp_gen_keypair` / `mbedtls_ecdh_compute_shared` continue to work unchanged, no PSA key handles, no `psa_crypto_init()` ceremony |
 | 34 | **Editor-side clangd config** | `.clangd` at project root pins compile flags (`CompilationDatabase: ./build`, `Remove: [-m*, -f*]`) and suppresses the `attribute_not_type_attr` false positive that picolibc's `pthread.h` triggers in clangd's strict C++11 parser. GCC build is unaffected — pure LSP-side analyzer config. Same file is consumed by Eclipse (Espressif IDF plugin), VS Code, Neovim and any other clangd-backed editor |
@@ -299,7 +299,7 @@ graph TB
 | `AtsStorageService` | `Arcana::Storage` | `AtsStorageService` | Daily `.ats` files on SD card; sensor data + credentials persistence |
 | `WifiService` | `Arcana::Wifi` | `WifiService` | WiFi connect + SNTP sync; replaces `protocol_examples_common` |
 | `IoService` | `Arcana::Io` | `IoService` | GPIO button state machine (Button A: upload/cancel, Button B: format) |
-| `OtaService` | `Arcana` | `OtaService` | A/B OTA: HTTP download → size + CRC-32 verify → slot swap → auto-rollback on boot failure (ESP32-S3 16 MB table) |
+| `OtaService` | `Arcana` | `OtaService` | A/B OTA: https download → size + optional CRC-32 → ECDSA signature/board/version verify → slot swap → confirm after clean start, else bootloader rollback (ESP32-S3 16 MB table) |
 | `RegistrationService` | `Arcana::Registration` | `RegistrationService` | TOFU device provisioning: HTTP POST → MQTT credentials stored in device.ats |
 | `HttpUploadService` | `Arcana::Upload` | `HttpUploadService` | HTTP upload of pending `.ats` files to server; progress callback |
 | `LogService` | `Arcana` | — | Structured logging with ATS/device/serial appenders |
@@ -1433,12 +1433,12 @@ See AGENTS.md §6.
 - [x] **IoService (GPIO buttons: upload trigger, cancel, SD format)**
 - [x] **RegistrationService (TOFU device provisioning)**
 - [x] **HttpUploadService (upload .ats files, progress callback)**
-- [x] **OTA firmware update** (Experimental — plain HTTP + optional CRC32, no signature check, no automated test)
+- [x] **Signed A/B OTA firmware update** (host-tested: accept/reject/abort/confirm; reboot + bootloader rollback verified on hardware only)
 - [ ] UART transport (frame layer ready)
 - [ ] BLE bonding & SMP pairing
 - [ ] Runtime statistics dashboard
-- [ ] Host tests for BLE GATT, WiFi/SNTP and OTA (currently hardware-verified only)
-- [ ] Signed OTA images (Secure Boot / signature check)
+- [ ] Host tests for BLE GATT and WiFi/SNTP (currently hardware-verified only)
+- [x] Signed OTA images (application-level signature check; ESP32 Secure Boot itself is not enabled)
 
 ---
 
