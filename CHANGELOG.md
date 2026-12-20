@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.0](https://github.com/jrjohn/arcana-embedded-esp32/compare/v1.5.4...v1.6.0) (2026-12-20)
+
+
+### Features
+
+* **ota:** OTA 轉正 —— 真正的 OtaServiceImpl 在 host 上測下載→驗簽→寫入→切換/中止 ([#61](https://github.com/jrjohn/arcana-embedded-esp32/issues/61)) ([2622542](https://github.com/jrjohn/arcana-embedded-esp32/commit/26225421b87007091933ccde39fa844e63beccf8))
+
 ## [1.5.4](https://github.com/jrjohn/arcana-embedded-esp32/compare/v1.5.3...v1.5.4) (2026-12-11)
 
 
