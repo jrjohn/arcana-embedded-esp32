@@ -26,7 +26,8 @@ static esp_err_t g_openResult = ESP_OK;
 static std::vector<uint8_t> g_lastPost;
 static int g_writeFailAfter = -1;  // -1 = never; otherwise fail after N bytes
 static int g_writeBytesSoFar = 0;
-static int g_writeStalls = 0;      // next N writes return 0 (TLS WANT_WRITE stall), then resume
+static int g_writeStalls = 0;
+static int g_readFailAfter = -1;  // -1 = never; otherwise read() fails past N bytes      // next N writes return 0 (TLS WANT_WRITE stall), then resume
 } // namespace
 
 extern "C" {
@@ -40,6 +41,13 @@ void http_test_reset(void) {
     g_writeFailAfter = -1;
     g_writeBytesSoFar = 0;
     g_writeStalls = 0;
+    g_readFailAfter = -1;
+}
+
+// Simulate the connection dropping mid-download: read() returns -1 once N bytes
+// have been delivered (OTA interrupted-download path).
+void http_test_set_read_fail_after(int bytes) {
+    g_readFailAfter = bytes;
 }
 
 void http_test_set_open_result(esp_err_t result) {
@@ -162,9 +170,12 @@ int esp_http_client_fetch_headers(esp_http_client_handle_t) {
 int esp_http_client_read(esp_http_client_handle_t client, char* buffer, int len) {
     auto* c = reinterpret_cast<FakeClient*>(client);
     if (!c) return -1;
+    if (g_readFailAfter >= 0 && static_cast<int>(c->readOffset) >= g_readFailAfter) return -1;
     if (c->readOffset >= g_responseData.size()) return 0;
     int avail = static_cast<int>(g_responseData.size() - c->readOffset);
     int n = (len < avail) ? len : avail;
+    if (g_readFailAfter >= 0 && static_cast<int>(c->readOffset) + n > g_readFailAfter)
+        n = g_readFailAfter - static_cast<int>(c->readOffset);
     memcpy(buffer, g_responseData.data() + c->readOffset, n);
     c->readOffset += n;
     return n;

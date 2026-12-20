@@ -21,7 +21,6 @@
 #include "impl/FreezeGuardServiceImpl.hpp"
 #include "view/BootSplash.hpp"  // demo
 #include "esp_log.h"
-#include "esp_ota_ops.h"
 
 static const char* TAG = "AppContainer";
 
@@ -135,16 +134,7 @@ void AppContainer::run() {
     // update), everything above succeeding is the self-test — accept it.
     // Crashing before this line leaves the image PENDING_VERIFY and the
     // bootloader reverts to the previous slot on the next reset.
-    {
-        const esp_partition_t* running = esp_ota_get_running_partition();
-        esp_ota_img_states_t state;
-        if (running &&
-            esp_ota_get_state_partition(running, &state) == ESP_OK &&
-            state == ESP_OTA_IMG_PENDING_VERIFY) {
-            esp_ota_mark_app_valid_cancel_rollback();
-            ESP_LOGI(TAG, "OTA image verified — rollback cancelled");
-        }
-    }
+    mOta->confirmRunningImage();
 
 
     // Upload monitor + WiFi watchdog — reuse main task

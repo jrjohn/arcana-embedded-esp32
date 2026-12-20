@@ -484,6 +484,28 @@ if(MBEDTLS_INCLUDE_DIR AND MBEDCRYPTO_LIB)
     )
     add_test(NAME test_firmware_signature COMMAND test_firmware_signature)
 
+    # ── test_ota_service: real OtaServiceImpl download→verify→flash→activate flow
+    #    against the fake HTTP client and a fake two-slot flash (esp_ota_ops_stub).
+    add_executable(test_ota_service
+        test_ota_service.cpp
+        ${SVC_IMPL_DIR}/OtaServiceImpl.cpp
+        mocks/esp_http_client_stub.cpp
+        mocks/esp_ota_ops_stub.cpp
+    )
+    target_include_directories(test_ota_service PRIVATE
+        ${COMMON_INCS}
+        ${MBEDTLS_INCLUDE_DIR}
+    )
+    target_compile_options(test_ota_service PRIVATE ${MBEDTLS_COMPAT_FLAGS})
+    target_compile_definitions(test_ota_service PRIVATE CONFIG_IDF_TARGET="esp32s3")
+    target_link_libraries(test_ota_service PRIVATE
+        GTest::gtest_main
+        esp_stubs
+        ${MBEDCRYPTO_LIB}
+        ZLIB::ZLIB
+    )
+    add_test(NAME test_ota_service COMMAND test_ota_service)
+
     # ── test_registration_service (Phase D — needs http_client + storage stubs)
     add_executable(test_registration_service
         test_registration_service.cpp

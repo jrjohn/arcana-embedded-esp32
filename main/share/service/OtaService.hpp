@@ -47,6 +47,15 @@ public:
     virtual uint8_t getProgress() const = 0;
     virtual bool isActive() const = 0;
     virtual uint8_t getLastError() const { return kErrNone; }
+
+    /**
+     * Boot-time rollback gate. Call once the application has started cleanly: if the
+     * running image is on probation (first boot after an update) it is marked valid
+     * and rollback is cancelled. If the app crashes before this, the image stays
+     * PENDING_VERIFY and the bootloader reverts to the previous slot on next reset.
+     * @return true if a pending image was confirmed by this call
+     */
+    virtual bool confirmRunningImage() { return false; }
 };
 
 } // namespace Arcana
