@@ -21,6 +21,7 @@
 #include "impl/FreezeGuardServiceImpl.hpp"
 #include "view/BootSplash.hpp"  // demo
 #include "esp_log.h"
+#include "esp_system.h"
 
 static const char* TAG = "AppContainer";
 
@@ -82,20 +83,8 @@ void AppContainer::run() {
 #endif
 // demo:end
 
-    // Wi-Fi connect with retry (don't crash on temporary AP failure)
-    for (int attempt = 1; attempt <= 5; attempt++) {
-        esp_err_t wifiErr = mWifi->connect();
-        if (wifiErr == ESP_OK) break;
-        ESP_LOGW(TAG, "WiFi connect failed (%s), retry %d/5...",
-                 esp_err_to_name(wifiErr), attempt);
-        if (attempt == 5) {
-            ESP_LOGE(TAG, "WiFi connect failed after 5 attempts — continuing without network");
-        }
-        vTaskDelay(pdMS_TO_TICKS(3000));
-    }
-    if (mWifi->isConnected()) {
-        mWifi->syncNtp(10000);
-    }
+    // Wi-Fi with retry, then SNTP. A missing AP must not stop the device from booting.
+    mWifi->bringUp();
 
     startServices();
 
@@ -142,8 +131,6 @@ void AppContainer::run() {
         auto* io = mIo;  // demo
         auto* upload = mUpload;  // demo
         auto* mqtt = mMqtt;  // demo
-        uint32_t lastWifiCheck = xTaskGetTickCount();
-        static const uint32_t WIFI_CHECK_INTERVAL = pdMS_TO_TICKS(5 * 60 * 1000); // 5 min
 
         // This loop is on the task watchdog (10 s, panic -> reboot, AGENTS.md R11). Every
         // pass feeds it; the two known-slow paths below pause it explicitly.
@@ -153,24 +140,12 @@ void AppContainer::run() {
             vTaskDelay(pdMS_TO_TICKS(500));
             mFreeze->feed(Freeze::Stage::LoopWork);
 
-            // WiFi watchdog: check every 5 minutes, reconnect if needed
-            if ((xTaskGetTickCount() - lastWifiCheck) >= WIFI_CHECK_INTERVAL) {
-                lastWifiCheck = xTaskGetTickCount();
-                if (mWifi && !mWifi->isConnected()) {
-                    // example_connect() + 10 s SNTP wait, 5 tries: bounded but > 10 s.
-                    mFreeze->pause("wifi reconnect");
-                    ESP_LOGW(TAG, "WiFi disconnected — reconnecting...");
-                    for (int i = 1; i <= 5; i++) {
-                        if (mWifi->connect() == ESP_OK) {
-                            ESP_LOGI(TAG, "WiFi reconnected");
-                            mWifi->syncNtp(10000);
-                            break;
-                        }
-                        ESP_LOGW(TAG, "WiFi reconnect retry %d/5...", i);
-                        vTaskDelay(pdMS_TO_TICKS(3000));
-                    }
-                    mFreeze->resume();
-                }
+            // Link watchdog: 5 min without Wi-Fi -> join again.
+            if (mWifi->reconnectDue(xTaskGetTickCount())) {
+                // 5 joins of up to 15 s + 10 s SNTP wait: bounded but > 10 s.
+                mFreeze->pause("wifi reconnect");
+                mWifi->bringUp();
+                mFreeze->resume();
             }
 // demo:begin
 

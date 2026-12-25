@@ -1,7 +1,7 @@
 # README "Features" claim -> wiring + host tests ledger, checked on every CI build
 # by arch-qube rule `readme-claims` (#23).
 # Format: https://github.com/jrjohn/arcana-arch-qube/blob/main/docs/readme-claims.md
-# Re-verified against origin/main on 2026-12-10.
+# Re-verified on 2026-12-25 (BLE, WiFi); the rest on 2026-12-10.
 version: 1
 claims:
   - id: service-pattern
@@ -153,14 +153,40 @@ claims:
     tests:
       - Tests/test_xl9555.cpp
       - Tests/test_tsens_sensor.cpp
-  - id: ble-gatt
-    readme: "BLE GATT server/client"
+  - id: ble-gatt-server
+    readme: "BLE GATT server"
+    wired:
+      - symbol: BleTransportServiceImpl
+        from: main/share/AppContainer.cpp
+      - BleGattServer
+    tests:
+      - Tests/test_ble_transport.cpp
+      - AttributeTableMatchesThePublishedGattContract
+      - PreparedAndEmptyCommandWritesAreRejected
+      - DisconnectDropsSubscriptionsReportsAndAdvertisesAgain
+      - Tests/test_app_container.cpp
+      - SensorReadingReachesTheSubscribedBleClient
+      - PingWrittenOverBleIsAnsweredOnTheResponseCharacteristic
+  # Host-tested (test_ble_transport.cpp), but no production code calls Connect().
+  - id: ble-gatt-client
+    readme: "BLE GATT client"
     status: experimental
     tests: []
+  # The bringUp() / reconnectDue() calls themselves are guarded by test_app_container.cpp
+  # (the rule resolves classes and free functions, not member functions).
   - id: wifi-sntp
     readme: "WiFi + SNTP service"
-    status: experimental
-    tests: []
+    wired:
+      - symbol: WifiServiceImpl
+        from: main/share/AppContainer.cpp
+    tests:
+      - Tests/test_wifi_service.cpp
+      - ApMissingAtBootIsRetriedWithoutReinitialisingTheDriver
+      - FiveMinutesDownTriggersReconnectWithoutASecondTimeSync
+      - SntpFailuresAreReportedAndRetriedOnNextBringUp
+      - Tests/test_app_container.cpp
+      - BootRetriesWifiThenSyncsTimeAndReachesTheMainLoop
+      - LostLinkIsRejoinedAfterFiveMinutesWithTheWatchdogPaused
   - id: ota
     readme: "Signed A/B OTA firmware update"
     wired:

@@ -700,3 +700,76 @@ target_compile_definitions(test_mqtt_transport_service PRIVATE
     CONFIG_BROKER_URL="mqtts://arcana.boo:8883" CONFIG_MQTT_SVC_CMD_TOPIC="arcana/cmd")
 target_link_libraries(test_mqtt_transport_service PRIVATE GTest::gtest_main esp_stubs)
 add_test(NAME test_mqtt_transport_service COMMAND test_mqtt_transport_service)
+
+# test_wifi_service: real WifiServiceImpl over the fake driver / connect helper / SNTP
+# (mocks/wifi_fake.h).
+add_executable(test_wifi_service
+    test_wifi_service.cpp
+    ${MAIN_DIR}/share/transport/wifi/impl/WifiServiceImpl.cpp
+    mocks/wifi_fake.cpp
+)
+target_include_directories(test_wifi_service PRIVATE
+    ${MAIN_DIR}/share/transport/wifi ${COMMON_INCS})
+target_compile_definitions(test_wifi_service PRIVATE
+    CONFIG_EXAMPLE_CONNECT_WIFI=1 CONFIG_EXAMPLE_WIFI_CONN_MAX_RETRY=6)
+target_link_libraries(test_wifi_service PRIVATE GTest::gtest_main esp_stubs)
+add_test(NAME test_wifi_service COMMAND test_wifi_service)
+
+# demo:begin
+# test_ble_transport: the real transport/ble/ sources over the fake Bluedroid
+# (mocks/bluedroid_fake.h). BLE_INC goes first so "BleService.hpp" is the real header,
+# not the mocks/ stub the command tests use.
+set(BLE_SRCS
+    ${BLE_INC}/BleService.cpp
+    ${BLE_INC}/BleGap.cpp
+    ${BLE_INC}/BleGattServer.cpp
+    ${BLE_INC}/BleGattClient.cpp
+    ${BLE_INC}/impl/BleTransportServiceImpl.cpp
+    mocks/bluedroid_fake.cpp
+)
+add_executable(test_ble_transport test_ble_transport.cpp ${BLE_SRCS})
+target_include_directories(test_ble_transport PRIVATE ${BLE_INC} ${COMMON_INCS})
+target_link_libraries(test_ble_transport PRIVATE GTest::gtest_main esp_stubs)
+add_test(NAME test_ble_transport COMMAND test_ble_transport)
+
+# test_app_container: the real AppContainer::run() with the real BLE / Wi-Fi / MQTT /
+# command / timer / freeze-guard services; mocks/container/ shadows the other impl headers.
+if(MBEDTLS_INCLUDE_DIR AND MBEDCRYPTO_LIB AND EXISTS ${NANOPB_DIR}/pb_encode.c)
+    add_executable(test_app_container
+        test_app_container.cpp
+        ${MAIN_DIR}/share/AppContainer.cpp
+        ${BLE_SRCS}
+        ${MAIN_DIR}/share/transport/wifi/impl/WifiServiceImpl.cpp
+        ${MAIN_DIR}/share/transport/mqtt/impl/MqttTransportServiceImpl.cpp
+        ${SVC_IMPL_DIR}/CommandBridgeServiceImpl.cpp
+        ${SVC_IMPL_DIR}/CommandServiceImpl.cpp
+        ${SVC_IMPL_DIR}/TimerServiceImpl.cpp
+        ${SVC_IMPL_DIR}/FreezeGuardServiceImpl.cpp
+        ${CMD_SRC}/CommandDispatcher.cpp
+        ${CMD_SRC}/CommandFactory.cpp
+        ${CMD_CODEC}/CommandCodec.cpp
+        ${CMD_CODEC}/arcana_cmd.pb.c
+        ${CMD_SECURITY}/CryptoEngine.cpp
+        ${CMD_SECURITY}/KeyExchangeManager.cpp
+        ${CORE_EVENT}/ObservableSensor.cpp
+        ${NANOPB_DIR}/pb_common.c
+        ${NANOPB_DIR}/pb_encode.c
+        ${NANOPB_DIR}/pb_decode.c
+        mocks/wifi_fake.cpp
+        mocks/mqtt_client_stub.cpp
+        mocks/Ssd1306_stub.cpp
+    )
+    target_include_directories(test_app_container PRIVATE
+        ${MOCKS_DIR}/container ${BLE_INC} ${COMMON_INCS}
+        ${MAIN_DIR}/share ${MAIN_DIR}/share/transport/mqtt ${MAIN_DIR}/share/transport/wifi
+        ${MBEDTLS_INCLUDE_DIR} ${NANOPB_DIR}/include)
+    target_compile_definitions(test_app_container PRIVATE
+        CONFIG_EXAMPLE_CONNECT_WIFI=1 CONFIG_EXAMPLE_WIFI_CONN_MAX_RETRY=6
+        CONFIG_ESP_TASK_WDT_TIMEOUT_S=10 CONFIG_ESP_TASK_WDT_PANIC=1
+        CONFIG_TIMER_FAST_INTERVAL_MS=100 CONFIG_TIMER_BASE_INTERVAL_MS=1000
+        CONFIG_BROKER_URL="mqtts://broker.example:8883" CONFIG_MQTT_SVC_CMD_TOPIC="arcana/cmd")
+    target_compile_options(test_app_container PRIVATE ${MBEDTLS_COMPAT_FLAGS})
+    target_link_libraries(test_app_container PRIVATE GTest::gtest_main esp_stubs ${MBEDCRYPTO_LIB})
+    add_test(NAME test_app_container COMMAND test_app_container)
+endif()
+# demo:end

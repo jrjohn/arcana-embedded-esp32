@@ -55,8 +55,8 @@
 Every line below is checked on each CI build by arch-qube rule `readme-claims`
 against [`docs/readme-claims.yaml`](docs/readme-claims.yaml): the named code must be
 wired into the firmware and the named host tests must exist and pass. Lines marked
-**Experimental** are wired into the firmware but have **no automated test** yet — they
-were exercised on hardware only, so treat them as unverified.
+**Experimental** are compiled into the firmware but **not used on any path of the running
+app** yet; the line says what is missing.
 
 - **Service pattern + AppContainer lifecycle** — abstract service + `impl/`, typed Input/Output wiring, `wireServices → initHAL → wireViews → initServices → startServices`
 - **Observable event system** — sync and async (queue + task) dispatch, RAII `Subscription`
@@ -75,8 +75,9 @@ were exercised on hardware only, so treat them as unverified.
 - **IoService buttons** — debounced keys: press+release = upload, during upload = cancel, hold 2 s = format SD
 - **Task-watchdog freeze guard** — long loops feed the TWDT; last stage reported after reset
 - **ESP32-S3 board support (DNESP32S3)** — XL9555 IO expander + internal die-temperature sensor drivers
-- **BLE GATT server/client** (Experimental — hardware-verified only, no automated test: it drives the Bluedroid GATT stack directly and has no host seam yet) — Environmental Sensing 0x181A, command Write 0xFF10 / Notify 0xFF11
-- **WiFi + SNTP service** (Experimental — hardware-verified only, no automated test: it drives `esp_wifi`/`esp_sntp` directly and has no host seam yet)
+- **BLE GATT server** — Environmental Sensing 0x181A with per-client notify subscriptions, command Write 0xFF10 / Notify 0xFF11, prepared and empty command writes refused, subscriptions dropped and advertising restarted on disconnect. *Needs hardware to verify (not covered by CI):* the radio itself — advertising, pairing, MTU truncation, Wi-Fi coexistence. The host tests run the real transport code against a fake Bluedroid API; the 2026-12-25 refactor (one handler per event) has not been re-verified on a board
+- **BLE GATT client** (Experimental — not used by the app: nothing calls `BleGattClient::Connect()` and nothing subscribes to scan results; discovery, CCCD and notification handling are host-tested only) — reads Environmental Sensing from a remote sensor
+- **WiFi + SNTP service** — boot join with 5 attempts, boots on without a network, rejoins when the link has been down for 5 minutes, `pool.ntp.org` time sync after the first join. *Needs hardware to verify (not covered by CI):* association, DHCP, real NTP answers. The host tests run the real service against a fake driver; the 2026-12-25 retry/rejoin code has not been run on a board
 - **Signed A/B OTA firmware update** — https download (CA bundle), ECDSA-P256 signature trailer bound to board + version (`tools/sign_firmware.py`), downgrade refused; the boot slot is switched only after the signature, hash, version and IDF image check all pass, and any download/flash/verify failure aborts with the running slot unchanged; a new image is confirmed only after a clean start (`confirmRunningImage`), otherwise the bootloader rolls back. *Needs hardware to verify (not covered by CI):* real Wi-Fi/TLS download, the actual reboot into the new slot, and the bootloader rollback after a crash on first boot
 
 Not implemented: UART and raw TCP transports (the frame layer would carry them, but no
@@ -140,7 +141,7 @@ transport code exists).
 | 20 | **Compile-time wire size validation** | `static_assert(kMaxPayloadLen >= arcana_CmdResponse_size + CryptoEngine::kOverhead)` in CommandCodec catches payload size mismatches at compile time. Guarantees FrameCodec limit always accommodates the largest legal encrypted response |
 | 21 | **Protobuf field range validation** | Cluster and command values validated `<= 0xFF` after protobuf decode, before narrowing `static_cast`. Prevents attacker from sending `cluster=0x100` to truncate to `0x00` and bypass command dispatch |
 | 22 | **MVVM display layer** | `MainViewModel` subscribes to Service Observables and transforms data into `LcdOutput` with per-field dirty flags (`DIRTY_SENSOR`, `DIRTY_STORAGE`, `DIRTY_TIME`, `DIRTY_TOAST`). `MainView` owns a FreeRTOS render task that blocks on `ulTaskNotifyTake` — woken only when ViewModel has new data. Clean separation: ViewModel has no rendering code; MainView has no service subscriptions. Zero idle cost (no polling) |
-| 23 | **WifiService encapsulates network** | `WifiService` abstract interface exposes `connect()`, `syncNtp()`, `isConnected()`. Replaces `protocol_examples_common` / `example_connect()` dependency. `AppContainer::run()` calls `mWifi->connect()` then `mWifi->syncNtp(10000)` before `startServices()` — explicit, readable sequencing |
+| 23 | **WifiService encapsulates network** | `WifiService` abstract interface exposes `bringUp()` (join with retry + SNTP), `reconnectDue()` (link watchdog), `connect()`, `syncNtp()`, `isConnected()`. The implementation uses ESP-IDF's `protocol_examples_common` for the first join only and rejoins with `esp_wifi_connect()`; nothing else in the app sees either. `AppContainer::run()` calls `mWifi->bringUp()` before `startServices()` |
 | 24 | **TOFU device provisioning** | `RegistrationService` implements Trust-On-First-Use: first boot sends `POST /api/register` to obtain MQTT credentials + `comm_key`, stored in `device.ats`. Subsequent boots load from storage. Device ID is MAC-based hex string. Credentials struct carries `mqttUser`, `mqttPass`, `mqttBroker`, `mqttPort`, `uploadToken`, `topicPrefix`, and 32-byte `commKey` |
 | 25 | **ArcanaTs time-series DB** | Custom append-only binary database. Single `.ats` file per day on SD (power-fail-safe dual-FAT exFAT, SPI), 4KB block writes, 508 records/block (DHT11 = 8 bytes/rec). Pluggable `ICipher` (ChaCha20 / AES-CTR / Null) and `IFilePort` (`ExFatFilePort` over SdFat) interfaces. CRC-32 integrity per block. Daily midnight file rotation. Permanent `device.ats` for lifecycle/credentials |
 | 26 | **Graceful storage degradation** | `AppContainer::initHAL()` calls `mStorage->init_HAL()` without `ESP_ERROR_CHECK`. If SD init fails, `mStorage` is set to `nullptr`; all subsequent storage guards (`if (mStorage)`) skip storage-dependent logic. System continues without storage — BLE, MQTT, sensor, and command pipeline unaffected |
@@ -223,7 +224,7 @@ transport code exists).
 
 | Transport | Status | Notes |
 |-----------|--------|-------|
-| **BLE GATT** | Supported (hardware-verified only, no automated test) | Write to 0xFF10, Notify on 0xFF11 |
+| **BLE GATT** | Supported (logic host-tested; radio hardware-verified only) | Write to 0xFF10, Notify on 0xFF11 |
 | **MQTT** | Supported | MQTTS (TLS, CA-bundle verified) when `CONFIG_BROKER_URL` is `mqtts://…` such as `arcana.boo:8883` — the Kconfig default is plain `mqtt://127.0.0.1:1883`; binary payload on `arcana/cmd` / `arcana/rsp`. Telemetry published as JSON on `arcana/sensor` |
 | **HTTPS** | Supported | Registration `POST /api/register` + `.ats` upload `POST /upload/...` via nginx 443 (Bearer token, Content-Range resume) |
 | **UART** | Not implemented | No UART transport code; the frame layer (packet boundaries + CRC) could carry it |
@@ -297,7 +298,7 @@ graph TB
 | `OledDisplay` | `Arcana::Lcd` | `LcdService`, `MainViewModel`, `MainView` | SSD1306 OLED I2C display + MVVM layer |
 | `ArcanaTs` | `Arcana::Ats` | — | Time-series DB engine: ChaCha20/AES-CTR, CRC32, pluggable ICipher/IFilePort |
 | `AtsStorageService` | `Arcana::Storage` | `AtsStorageService` | Daily `.ats` files on SD card; sensor data + credentials persistence |
-| `WifiService` | `Arcana::Wifi` | `WifiService` | WiFi connect + SNTP sync; replaces `protocol_examples_common` |
+| `WifiService` | `Arcana::Wifi` | `WifiService` | WiFi join/retry/rejoin + SNTP sync; wraps `protocol_examples_common` |
 | `IoService` | `Arcana::Io` | `IoService` | GPIO button state machine (Button A: upload/cancel, Button B: format) |
 | `OtaService` | `Arcana` | `OtaService` | A/B OTA: https download → size + optional CRC-32 → ECDSA signature/board/version verify → slot swap → confirm after clean start, else bootloader rollback (ESP32-S3 16 MB table) |
 | `RegistrationService` | `Arcana::Registration` | `RegistrationService` | TOFU device provisioning: HTTP POST → MQTT credentials stored in device.ats |
@@ -384,7 +385,7 @@ private:
 | **MainView** | `MainViewModel*`, `Ssd1306*` | (renders to display) | Owns `"LcdView"` FreeRTOS task (2048B, blocks on notify) |
 | **CommandService** | `Sensor*` | `ResponseEvents`, `KeyExchangeMgr`, `Factory` | EventQueue creates async task |
 | **CommandBridgeService** | 8 fields (BLE+MQTT+Command) | (none) | Purely reactive (subscription callbacks) |
-| **WifiService** | (none) | (none; imperative) | esp_wifi internal tasks; `connect()` + `syncNtp()` are synchronous calls |
+| **WifiService** | (none) | (none; imperative) | esp_wifi internal tasks; `bringUp()` is a synchronous call |
 | **AtsStorageService** | `SensorDataEvents` | `StatsEvents` | Subscription callback writes to SD; `isReady()` for boot sync |
 | **IoService** | (GPIO) | (none; polled flags) | Owns GPIO poll task (100ms interval) |
 | **RegistrationService** | (none; HTTP) | `Credentials` | Imperative HTTP POST; no own task |
@@ -423,9 +424,8 @@ flowchart TD
     F --> G["initHAL()<br/>Phase 1: hardware peripherals<br/>(SD fail → mStorage = nullptr)"]
     G --> H["wireViews()<br/>Phase 1.5: MVVM wiring (after HAL)"]
     H --> I["initServices()<br/>Phase 2: subscriptions + logic<br/>late-wire Bridge inputs"]
-    I --> J["mWifi->connect()<br/>WifiService: WiFi up"]
-    J --> K["mWifi->syncNtp(10000)<br/>SNTP sync, blocks up to 10s"]
-    K --> L["startServices()<br/>Phase 3: activate all services<br/>MVVM render task start"]
+    I --> J["mWifi->bringUp()<br/>join (5 attempts), then SNTP sync (up to 10s)"]
+    J --> L["startServices()<br/>Phase 3: activate all services<br/>MVVM render task start"]
     L --> M["Wait for AtsStorage ready<br/>(device.ats needed for TOFU)"]
     M --> N["RegistrationService::doRegistration()<br/>TOFU: load or POST /api/register"]
     N --> O["Upload monitor loop<br/>(main task, 500ms poll)"]
@@ -760,8 +760,8 @@ Commands follow a **Matter/ZCL-style two-layer dispatch**: a `Cluster` identifie
 | **Sensor** | `0x01` | GetData | `0x01` | Sync | Current temperature + humidity |
 | | | SetNotifyInterval | `0x02` | Sync | Change sensor polling interval (ms) |
 | **Ble** | `0x02` | GetStatus | `0x01` | Sync | Connected clients, advertising state |
-| | | SetDeviceName | `0x02` | Sync | Update BLE device name (persisted to NVS) |
-| | | Scan | `0x03` | **Async** | Trigger BLE scan, results via response stream |
+| | | SetDeviceName | `0x02` | Sync | Update BLE device name (until the next reboot; not persisted) |
+| | | Scan | `0x03` | **Async** | Trigger a BLE scan; the response carries the duration used, scan results are not returned |
 | **Mqtt** | `0x03` | GetStatus | `0x01` | Sync | MQTT connection state |
 | **Security** | `0x04` | KeyExchange | `0x01` | Sync | ECDH P-256 key exchange (requires encryption) |
 | **Ota** | `0x05` | StartUpdate | `0x01` | **Async** | Begin firmware update (host/port/path/size/crc32); runs in background task, ends in reset |
@@ -979,7 +979,7 @@ sequenceDiagram
 
 **Features:**
 - Attribute table approach (`esp_ble_gatts_create_attr_tab`), 14 attributes total
-- Up to 3 simultaneous client connections with per-client CCCD tracking
+- CCCD state kept per client, 3 slots. Advertising is restarted on disconnect only, not while a client is connected, so in practice one central at a time
 - Automatic re-advertising after client disconnect
 - Observable for connection events and command writes
 - Server advertises a preferred ATT MTU of 517 (`esp_ble_gatt_set_local_mtu`)
@@ -998,7 +998,10 @@ To verify BLE receive end-to-end without a custom client: connect, enable notify
 0xFF10 — the device logs `Command write … → Executing cluster=0x00 cmd=0x01 (source=0)`
 and notifies the Ping response on 0xFF11.
 
-### GATT Client -- Remote Sensor Discovery
+### GATT Client -- Remote Sensor Discovery (Experimental)
+
+Not used by the running app: the sequence below starts at `BleGattClient::Connect()`, which
+nothing calls yet.
 
 ```mermaid
 flowchart LR
@@ -1020,7 +1023,7 @@ flowchart LR
 | ADV Interval | 20-40 ms |
 | Scan Type | Active |
 | Scan Interval / Window | 50 ms / 30 ms |
-| Device Name | `ARCANA-ESP32` (configurable via Kconfig) |
+| Device Name | `ARCANA-ESP32S3` on both targets (configurable via Kconfig) |
 | Appearance | Generic Sensor (0x0540) |
 
 ### BLE + WiFi Coexistence
@@ -1375,7 +1378,7 @@ case Cluster::Sensor:
 
 1. **Build**: `idf.py build`
 2. **LED Cycling**: 3 WS2812B LEDs cycle colors at 100ms intervals via FastTimer (timer-driven)
-3. **BLE Sensor**: Use nRF Connect to scan for `ARCANA-ESP32`, subscribe to Temperature/Humidity notifications
+3. **BLE Sensor**: Use nRF Connect to scan for `ARCANA-ESP32S3`, subscribe to Temperature/Humidity notifications
 4. **BLE Command**: Write framed binary to 0xFF10, receive framed response on 0xFF11
 5. **MQTT Command**: Publish framed binary to `arcana/cmd`, subscribe to `arcana/rsp`
 6. **Frame Validation**: Send garbage bytes (wrong magic / bad CRC), verify `FrameCodec::Deframe` rejects
@@ -1416,7 +1419,7 @@ See AGENTS.md §6.
 - [x] **AppContainer orchestration (wire -> initHAL -> wireViews -> init -> start)**
 - [x] **TimerService (esp_timer periodic ticks via Observable)**
 - [x] BLE GATT Server (Environmental Sensing 0x181A)
-- [x] BLE GATT Client (scan + connect + notify)
+- [ ] BLE GATT Client (code + host tests exist; the app never connects to a remote sensor)
 - [x] WiFi + BLE coexistence
 - [x] ObservableSensor -> BLE bridge
 - [x] **Unified Command Pipeline (BLE + MQTT)**
@@ -1427,7 +1430,7 @@ See AGENTS.md §6.
 - [x] **Frame Protocol (magic + version + flags + stream ID + CRC-16)**
 - [x] **RGB LED service (timer-driven, no own task)**
 - [x] **MVVM display layer (MainViewModel + MainView, dirty-flag diffing)**
-- [x] **WifiService (encapsulated WiFi + SNTP, no protocol_examples_common)**
+- [x] **WifiService (encapsulated WiFi + SNTP, link watchdog)**
 - [x] **ArcanaTs time-series DB (HW AES-256-CTR encrypted, CRC32, daily rotation)**
 - [x] **AtsStorageService (SD card sensor data, graceful degradation)**
 - [x] **IoService (GPIO buttons: upload trigger, cancel, SD format)**
@@ -1437,7 +1440,7 @@ See AGENTS.md §6.
 - [ ] UART transport (frame layer ready)
 - [ ] BLE bonding & SMP pairing
 - [ ] Runtime statistics dashboard
-- [ ] Host tests for BLE GATT and WiFi/SNTP (currently hardware-verified only)
+- [x] Host tests for BLE GATT and WiFi/SNTP (radio behaviour stays hardware-verified only)
 - [x] Signed OTA images (application-level signature check; ESP32 Secure Boot itself is not enabled)
 
 ---

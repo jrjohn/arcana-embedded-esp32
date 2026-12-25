@@ -2,6 +2,7 @@
 #include "esp_log.h"
 
 #include <cstring>
+#include <vector>
 
 static const char* TAG = "BleGattClient";
 
@@ -121,91 +122,7 @@ void BleGattClient::HandleGattcEvent(esp_gattc_cb_event_t event, esp_gatt_if_t g
     case ESP_GATTC_SEARCH_CMPL_EVT:
         if (param->search_cmpl.status == ESP_GATT_OK) {
             ESP_LOGI(TAG, "Service discovery complete");
-            if (mServiceStartHandle != 0) {
-                // Discover characteristics within the service
-                uint16_t count = 0;
-                esp_gatt_status_t status = esp_ble_gattc_get_attr_count(
-                    gattcIf, mConnId, ESP_GATT_DB_CHARACTERISTIC,
-                    mServiceStartHandle, mServiceEndHandle, 0, &count);
-
-                if (status == ESP_GATT_OK && count > 0) {
-                    auto* charResult = new esp_gattc_char_elem_t[count];
-                    status = esp_ble_gattc_get_all_char(
-                        gattcIf, mConnId,
-                        mServiceStartHandle, mServiceEndHandle,
-                        charResult, &count, 0);
-
-                    if (status == ESP_GATT_OK) {
-                        for (uint16_t i = 0; i < count; i++) {
-                            if (charResult[i].uuid.len == ESP_UUID_LEN_16) {
-                                uint16_t uuid16 = charResult[i].uuid.uuid.uuid16;
-                                if (uuid16 == UUID_CHAR_TEMPERATURE) {
-                                    mTempCharHandle = charResult[i].char_handle;
-                                    ESP_LOGI(TAG, "Found Temperature char, handle=%d", mTempCharHandle);
-                                } else if (uuid16 == UUID_CHAR_HUMIDITY) {
-                                    mHumidCharHandle = charResult[i].char_handle;
-                                    ESP_LOGI(TAG, "Found Humidity char, handle=%d", mHumidCharHandle);
-                                }
-                            }
-                        }
-                    }
-                    delete[] charResult;
-                }
-
-                // Discover CCCDs for characteristics that support notify
-                if (mTempCharHandle != 0) {
-                    uint16_t descCount = 0;
-                    esp_ble_gattc_get_attr_count(
-                        gattcIf, mConnId, ESP_GATT_DB_DESCRIPTOR,
-                        mTempCharHandle, mServiceEndHandle, mTempCharHandle, &descCount);
-
-                    if (descCount > 0) {
-                        auto* descResult = new esp_gattc_descr_elem_t[descCount];
-                        esp_bt_uuid_t cccdUuid;
-                        cccdUuid.len = ESP_UUID_LEN_16;
-                        cccdUuid.uuid.uuid16 = UUID_DESC_CCCD;
-
-                        esp_ble_gattc_get_descr_by_char_handle(
-                            gattcIf, mConnId, mTempCharHandle, cccdUuid,
-                            descResult, &descCount);
-
-                        if (descCount > 0) {
-                            mTempCccdHandle = descResult[0].handle;
-                            ESP_LOGI(TAG, "Found Temperature CCCD, handle=%d", mTempCccdHandle);
-                        }
-                        delete[] descResult;
-                    }
-
-                    // Register for notification
-                    RegisterForNotify(gattcIf, mConnId, mTempCharHandle);
-                }
-
-                if (mHumidCharHandle != 0) {
-                    uint16_t descCount = 0;
-                    esp_ble_gattc_get_attr_count(
-                        gattcIf, mConnId, ESP_GATT_DB_DESCRIPTOR,
-                        mHumidCharHandle, mServiceEndHandle, mHumidCharHandle, &descCount);
-
-                    if (descCount > 0) {
-                        auto* descResult = new esp_gattc_descr_elem_t[descCount];
-                        esp_bt_uuid_t cccdUuid;
-                        cccdUuid.len = ESP_UUID_LEN_16;
-                        cccdUuid.uuid.uuid16 = UUID_DESC_CCCD;
-
-                        esp_ble_gattc_get_descr_by_char_handle(
-                            gattcIf, mConnId, mHumidCharHandle, cccdUuid,
-                            descResult, &descCount);
-
-                        if (descCount > 0) {
-                            mHumidCccdHandle = descResult[0].handle;
-                            ESP_LOGI(TAG, "Found Humidity CCCD, handle=%d", mHumidCccdHandle);
-                        }
-                        delete[] descResult;
-                    }
-
-                    RegisterForNotify(gattcIf, mConnId, mHumidCharHandle);
-                }
-            }
+            if (mServiceStartHandle != 0) DiscoverCharacteristics(gattcIf);
         } else {
             ESP_LOGE(TAG, "Service discovery failed, status=%d", param->search_cmpl.status);
         }
@@ -261,6 +178,55 @@ void BleGattClient::HandleGattcEvent(esp_gattc_cb_event_t event, esp_gatt_if_t g
         ESP_LOGD(TAG, "Unhandled GATTC event: %d", event);
         break;
     }
+}
+
+void BleGattClient::DiscoverCharacteristics(esp_gatt_if_t gattcIf) {
+    uint16_t count = 0;
+    esp_gatt_status_t status = esp_ble_gattc_get_attr_count(
+        gattcIf, mConnId, ESP_GATT_DB_CHARACTERISTIC,
+        mServiceStartHandle, mServiceEndHandle, 0, &count);
+    if (status != ESP_GATT_OK || count == 0) return;
+
+    std::vector<esp_gattc_char_elem_t> chars(count);
+    status = esp_ble_gattc_get_all_char(gattcIf, mConnId, mServiceStartHandle,
+        mServiceEndHandle, chars.data(), &count, 0);
+    if (status != ESP_GATT_OK) return;
+
+    for (uint16_t i = 0; i < count; i++) {
+        if (chars[i].uuid.len != ESP_UUID_LEN_16) continue;
+        uint16_t uuid16 = chars[i].uuid.uuid.uuid16;
+        if (uuid16 == UUID_CHAR_TEMPERATURE) {
+            mTempCharHandle = chars[i].char_handle;
+        } else if (uuid16 == UUID_CHAR_HUMIDITY) {
+            mHumidCharHandle = chars[i].char_handle;
+        }
+    }
+    ESP_LOGI(TAG, "Characteristics: temperature=%d humidity=%d", mTempCharHandle, mHumidCharHandle);
+
+    if (mTempCharHandle != 0) {
+        mTempCccdHandle = FindCccd(gattcIf, mTempCharHandle);
+        RegisterForNotify(gattcIf, mConnId, mTempCharHandle);
+    }
+    if (mHumidCharHandle != 0) {
+        mHumidCccdHandle = FindCccd(gattcIf, mHumidCharHandle);
+        RegisterForNotify(gattcIf, mConnId, mHumidCharHandle);
+    }
+}
+
+uint16_t BleGattClient::FindCccd(esp_gatt_if_t gattcIf, uint16_t charHandle) {
+    uint16_t count = 0;
+    esp_ble_gattc_get_attr_count(gattcIf, mConnId, ESP_GATT_DB_DESCRIPTOR,
+        charHandle, mServiceEndHandle, charHandle, &count);
+    if (count == 0) return 0;
+
+    std::vector<esp_gattc_descr_elem_t> descrs(count);
+    esp_bt_uuid_t cccdUuid = {};
+    cccdUuid.len = ESP_UUID_LEN_16;
+    cccdUuid.uuid.uuid16 = UUID_DESC_CCCD;
+    // On failure the stack may leave count untouched, so the status decides.
+    esp_gatt_status_t status = esp_ble_gattc_get_descr_by_char_handle(
+        gattcIf, mConnId, charHandle, cccdUuid, descrs.data(), &count);
+    return (status == ESP_GATT_OK && count > 0) ? descrs[0].handle : 0;
 }
 
 void BleGattClient::SearchService(esp_gatt_if_t gattcIf, uint16_t connId) {

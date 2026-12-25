@@ -258,156 +258,17 @@ void BleGattServer::HandleGattsEvent(esp_gatts_cb_event_t event, esp_gatt_if_t g
         ESP_LOGI(TAG, "Service started, handle=%d", param->start.service_handle);
         break;
 
-    case ESP_GATTS_CONNECT_EVT: {
-        ESP_LOGI(TAG, "Client connected, conn_id=%d, addr=%02x:%02x:%02x:%02x:%02x:%02x",
-            param->connect.conn_id,
-            param->connect.remote_bda[0], param->connect.remote_bda[1],
-            param->connect.remote_bda[2], param->connect.remote_bda[3],
-            param->connect.remote_bda[4], param->connect.remote_bda[5]);
-
-        xSemaphoreTake(mClientsMutex, portMAX_DELAY);
-        ServerClientInfo* slot = FindFreeSlot();
-        if (slot) {
-            slot->Connected = true;
-            slot->ConnId = param->connect.conn_id;
-            memcpy(slot->Addr, param->connect.remote_bda, sizeof(esp_bd_addr_t));
-            slot->TempCccdEnabled = false;
-            slot->HumidCccdEnabled = false;
-            slot->RspCccdEnabled = false;
-        } else {
-            ESP_LOGW(TAG, "Max clients reached, no slot available");
-        }
-        xSemaphoreGive(mClientsMutex);
-
-        // Update connection parameters
-        esp_ble_conn_update_params_t connParams = {};
-        memcpy(connParams.bda, param->connect.remote_bda, sizeof(esp_bd_addr_t));
-        connParams.latency  = 0;
-        connParams.max_int  = 0x20;  // 40ms
-        connParams.min_int  = 0x10;  // 20ms
-        connParams.timeout  = 400;   // 4s
-        esp_ble_gap_update_conn_params(&connParams);
-
-        BleConnectionEvent evt;
-        evt.Role = BleRole::Server;
-        evt.State = ConnectionState::Connected;
-        evt.ConnId = param->connect.conn_id;
-        memcpy(evt.RemoteAddr, param->connect.remote_bda, sizeof(esp_bd_addr_t));
-        mConnectionEvents.Notify(evt);
+    case ESP_GATTS_CONNECT_EVT:
+        OnConnect(param);
         break;
-    }
 
-    case ESP_GATTS_DISCONNECT_EVT: {
-        ESP_LOGI(TAG, "Client disconnected, conn_id=%d, reason=0x%x",
-            param->disconnect.conn_id, param->disconnect.reason);
-
-        xSemaphoreTake(mClientsMutex, portMAX_DELAY);
-        RemoveClient(param->disconnect.conn_id);
-        xSemaphoreGive(mClientsMutex);
-
-        BleConnectionEvent evt;
-        evt.Role = BleRole::Server;
-        evt.State = ConnectionState::Disconnected;
-        evt.ConnId = param->disconnect.conn_id;
-        memcpy(evt.RemoteAddr, param->disconnect.remote_bda, sizeof(esp_bd_addr_t));
-        mConnectionEvents.Notify(evt);
-
-        // Restart advertising after disconnect
-        BleGap::Instance().StartAdvertising();
+    case ESP_GATTS_DISCONNECT_EVT:
+        OnDisconnect(param);
         break;
-    }
 
-    case ESP_GATTS_WRITE_EVT: {
-        uint16_t handle = param->write.handle;
-
-        // Check if writing to Temperature CCCD
-        if (handle == mHandleTable[ATTR_TEMP_CCCD]) {
-            if (param->write.len == 2) {
-                uint16_t cccdVal = param->write.value[0] | (param->write.value[1] << 8);
-                xSemaphoreTake(mClientsMutex, portMAX_DELAY);
-                ServerClientInfo* client = FindClient(param->write.conn_id);
-                if (client) {
-                    client->TempCccdEnabled = (cccdVal == 0x0001);
-                    ESP_LOGI(TAG, "Temperature CCCD: conn_id=%d enabled=%d",
-                        param->write.conn_id, client->TempCccdEnabled);
-                }
-                xSemaphoreGive(mClientsMutex);
-            }
-        }
-        // Check if writing to Humidity CCCD
-        else if (handle == mHandleTable[ATTR_HUMID_CCCD]) {
-            if (param->write.len == 2) {
-                uint16_t cccdVal = param->write.value[0] | (param->write.value[1] << 8);
-                xSemaphoreTake(mClientsMutex, portMAX_DELAY);
-                ServerClientInfo* client = FindClient(param->write.conn_id);
-                if (client) {
-                    client->HumidCccdEnabled = (cccdVal == 0x0001);
-                    ESP_LOGI(TAG, "Humidity CCCD: conn_id=%d enabled=%d",
-                        param->write.conn_id, client->HumidCccdEnabled);
-                }
-                xSemaphoreGive(mClientsMutex);
-            }
-        }
-        // Check if writing to Response CCCD
-        else if (handle == mHandleTable[ATTR_RSP_CCCD]) {
-            if (param->write.len == 2) {
-                uint16_t cccdVal = param->write.value[0] | (param->write.value[1] << 8);
-                xSemaphoreTake(mClientsMutex, portMAX_DELAY);
-                ServerClientInfo* client = FindClient(param->write.conn_id);
-                if (client) {
-                    client->RspCccdEnabled = (cccdVal == 0x0001);
-                    ESP_LOGI(TAG, "Response CCCD: conn_id=%d enabled=%d",
-                        param->write.conn_id, client->RspCccdEnabled);
-                }
-                xSemaphoreGive(mClientsMutex);
-            }
-        }
-        // Check if writing to Command characteristic
-        else if (handle == mHandleTable[ATTR_CMD_VAL]) {
-            // Reject BLE Prepare Write (partial/queued writes)
-            if (param->write.is_prep) {
-                ESP_LOGW(TAG, "Prepare write rejected on CMD: conn_id=%d",
-                    param->write.conn_id);
-                if (param->write.need_rsp) {
-                    esp_ble_gatts_send_response(gattsIf, param->write.conn_id,
-                        param->write.trans_id, ESP_GATT_REQ_NOT_SUPPORTED, nullptr);
-                }
-                break;
-            }
-
-            // Reject zero-length writes
-            if (param->write.len == 0 || !param->write.value) {
-                ESP_LOGW(TAG, "Zero-length CMD write rejected: conn_id=%d",
-                    param->write.conn_id);
-                if (param->write.need_rsp) {
-                    esp_ble_gatts_send_response(gattsIf, param->write.conn_id,
-                        param->write.trans_id, ESP_GATT_INVALID_ATTR_LEN, nullptr);
-                }
-                break;
-            }
-
-            ESP_LOGI(TAG, "Command write: conn_id=%d len=%d",
-                param->write.conn_id, param->write.len);
-
-            std::vector<uint8_t> data(param->write.value,
-                                       param->write.value + param->write.len);
-            BleCommandWriteEvent evt = std::make_pair(param->write.conn_id, std::move(data));
-            mCommandWriteEvents.Notify(evt);
-
-            // Send write response for RSP_BY_APP
-            if (param->write.need_rsp) {
-                esp_ble_gatts_send_response(gattsIf, param->write.conn_id,
-                    param->write.trans_id, ESP_GATT_OK, nullptr);
-            }
-            break;  // Skip the generic response below
-        }
-
-        if (param->write.need_rsp) {
-            esp_ble_gatts_send_response(gattsIf, param->write.conn_id,
-                param->write.trans_id, ESP_GATT_OK, nullptr);
-        }
+    case ESP_GATTS_WRITE_EVT:
+        OnWrite(gattsIf, param);
         break;
-    }
 
     case ESP_GATTS_MTU_EVT:
         ESP_LOGI(TAG, "MTU set to %d, conn_id=%d", param->mtu.mtu, param->mtu.conn_id);
@@ -423,6 +284,119 @@ void BleGattServer::HandleGattsEvent(esp_gatts_cb_event_t event, esp_gatt_if_t g
         ESP_LOGD(TAG, "Unhandled GATTS event: %d", event);
         break;
     }
+}
+
+void BleGattServer::OnConnect(const esp_ble_gatts_cb_param_t* param) {
+    const auto& conn = param->connect;
+    ESP_LOGI(TAG, "Client connected, conn_id=%d, addr=%02x:%02x:%02x:%02x:%02x:%02x",
+        conn.conn_id,
+        conn.remote_bda[0], conn.remote_bda[1], conn.remote_bda[2],
+        conn.remote_bda[3], conn.remote_bda[4], conn.remote_bda[5]);
+
+    xSemaphoreTake(mClientsMutex, portMAX_DELAY);
+    // A conn_id we still hold means its disconnect was never seen: reuse that slot
+    // (subscriptions reset) instead of occupying a second one for the same link.
+    ServerClientInfo* slot = FindClient(conn.conn_id);
+    if (!slot) slot = FindFreeSlot();
+    if (slot) {
+        *slot = ServerClientInfo();
+        slot->Connected = true;
+        slot->ConnId = conn.conn_id;
+        memcpy(slot->Addr, conn.remote_bda, sizeof(esp_bd_addr_t));
+    } else {
+        ESP_LOGW(TAG, "Max clients reached, no slot available");
+    }
+    xSemaphoreGive(mClientsMutex);
+
+    // Update connection parameters
+    esp_ble_conn_update_params_t connParams = {};
+    memcpy(connParams.bda, conn.remote_bda, sizeof(esp_bd_addr_t));
+    connParams.latency  = 0;
+    connParams.max_int  = 0x20;  // 40ms
+    connParams.min_int  = 0x10;  // 20ms
+    connParams.timeout  = 400;   // 4s
+    esp_ble_gap_update_conn_params(&connParams);
+
+    BleConnectionEvent evt;
+    evt.Role = BleRole::Server;
+    evt.State = ConnectionState::Connected;
+    evt.ConnId = conn.conn_id;
+    memcpy(evt.RemoteAddr, conn.remote_bda, sizeof(esp_bd_addr_t));
+    mConnectionEvents.Notify(evt);
+}
+
+void BleGattServer::OnDisconnect(const esp_ble_gatts_cb_param_t* param) {
+    ESP_LOGI(TAG, "Client disconnected, conn_id=%d, reason=0x%x",
+        param->disconnect.conn_id, param->disconnect.reason);
+
+    xSemaphoreTake(mClientsMutex, portMAX_DELAY);
+    RemoveClient(param->disconnect.conn_id);
+    xSemaphoreGive(mClientsMutex);
+
+    BleConnectionEvent evt;
+    evt.Role = BleRole::Server;
+    evt.State = ConnectionState::Disconnected;
+    evt.ConnId = param->disconnect.conn_id;
+    memcpy(evt.RemoteAddr, param->disconnect.remote_bda, sizeof(esp_bd_addr_t));
+    mConnectionEvents.Notify(evt);
+
+    // Restart advertising after disconnect
+    BleGap::Instance().StartAdvertising();
+}
+
+void BleGattServer::OnWrite(esp_gatt_if_t gattsIf, const esp_ble_gatts_cb_param_t* param) {
+    const auto& write = param->write;
+    esp_gatt_status_t status = ESP_GATT_OK;
+
+    if (write.handle == mHandleTable[ATTR_TEMP_CCCD]) {
+        OnCccdWrite(param, &ServerClientInfo::TempCccdEnabled, "Temperature");
+    } else if (write.handle == mHandleTable[ATTR_HUMID_CCCD]) {
+        OnCccdWrite(param, &ServerClientInfo::HumidCccdEnabled, "Humidity");
+    } else if (write.handle == mHandleTable[ATTR_RSP_CCCD]) {
+        OnCccdWrite(param, &ServerClientInfo::RspCccdEnabled, "Response");
+    } else if (write.handle == mHandleTable[ATTR_CMD_VAL]) {
+        status = OnCommandWrite(param);
+    }
+
+    if (write.need_rsp) {
+        esp_ble_gatts_send_response(gattsIf, write.conn_id, write.trans_id, status, nullptr);
+    }
+}
+
+void BleGattServer::OnCccdWrite(const esp_ble_gatts_cb_param_t* param,
+                                bool ServerClientInfo::* subscribed, const char* name) {
+    if (param->write.len != 2) return;
+
+    uint16_t cccdVal = param->write.value[0] | (param->write.value[1] << 8);
+    xSemaphoreTake(mClientsMutex, portMAX_DELAY);
+    ServerClientInfo* client = FindClient(param->write.conn_id);
+    if (client) {
+        client->*subscribed = (cccdVal == 0x0001);
+        ESP_LOGI(TAG, "%s CCCD: conn_id=%d enabled=%d",
+            name, param->write.conn_id, client->*subscribed);
+    }
+    xSemaphoreGive(mClientsMutex);
+}
+
+esp_gatt_status_t BleGattServer::OnCommandWrite(const esp_ble_gatts_cb_param_t* param) {
+    const auto& write = param->write;
+
+    // Reject BLE Prepare Write (partial/queued writes)
+    if (write.is_prep) {
+        ESP_LOGW(TAG, "Prepare write rejected on CMD: conn_id=%d", write.conn_id);
+        return ESP_GATT_REQ_NOT_SUPPORTED;
+    }
+
+    // Reject zero-length writes
+    if (write.len == 0 || !write.value) {
+        ESP_LOGW(TAG, "Zero-length CMD write rejected: conn_id=%d", write.conn_id);
+        return ESP_GATT_INVALID_ATTR_LEN;
+    }
+
+    ESP_LOGI(TAG, "Command write: conn_id=%d len=%d", write.conn_id, write.len);
+    mCommandWriteEvents.Notify(BleCommandWriteEvent(
+        write.conn_id, std::vector<uint8_t>(write.value, write.value + write.len)));
+    return ESP_GATT_OK;
 }
 
 void BleGattServer::UpdateTemperature(int16_t tempCenti) {

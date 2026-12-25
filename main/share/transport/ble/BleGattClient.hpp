@@ -30,6 +30,9 @@ private:
     BleGattClient(const BleGattClient&) = delete;
     BleGattClient& operator=(const BleGattClient&) = delete;
 
+    void DiscoverCharacteristics(esp_gatt_if_t gattcIf);
+    /// Handle of the characteristic's CCCD, 0 if it has none or the lookup failed.
+    uint16_t FindCccd(esp_gatt_if_t gattcIf, uint16_t charHandle);
     void SearchService(esp_gatt_if_t gattcIf, uint16_t connId);
     void RegisterForNotify(esp_gatt_if_t gattcIf, uint16_t connId, uint16_t charHandle);
     void WriteCccd(esp_gatt_if_t gattcIf, uint16_t connId, uint16_t cccdHandle, bool enable);
