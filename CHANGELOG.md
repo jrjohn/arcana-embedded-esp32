@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.7.1](https://github.com/jrjohn/arcana-embedded-esp32/compare/v1.7.0...v1.7.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* GetData 與 SetNotifyInterval 指令拿不到感測器,間隔下限改為 1000 ms ([#71](https://github.com/jrjohn/arcana-embedded-esp32/issues/71)) ([728d998](https://github.com/jrjohn/arcana-embedded-esp32/commit/728d998c11e07cfc5ba9d638ed73e7b5d7a3c9a1))
+
 ## [1.7.0](https://github.com/jrjohn/arcana-embedded-esp32/compare/v1.6.3...v1.7.0) (2026-12-25)
 
 
