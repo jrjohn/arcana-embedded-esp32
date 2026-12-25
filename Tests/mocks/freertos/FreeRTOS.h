@@ -1,4 +1,5 @@
 #pragma once
+#define configTICK_RATE_HZ 1000
 #include <stdint.h>
 #include <stddef.h>
 #include "portmacro.h"

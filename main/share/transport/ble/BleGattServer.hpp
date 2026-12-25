@@ -40,6 +40,13 @@ private:
     BleGattServer& operator=(const BleGattServer&) = delete;
 
     void CreateAttributeTable(esp_gatt_if_t gattsIf);
+    void OnConnect(const esp_ble_gatts_cb_param_t* param);
+    void OnDisconnect(const esp_ble_gatts_cb_param_t* param);
+    void OnWrite(esp_gatt_if_t gattsIf, const esp_ble_gatts_cb_param_t* param);
+    void OnCccdWrite(const esp_ble_gatts_cb_param_t* param,
+                     bool ServerClientInfo::* subscribed, const char* name);
+    /// Validates a write to 0xFF10; returns the GATT status to answer with.
+    esp_gatt_status_t OnCommandWrite(const esp_ble_gatts_cb_param_t* param);
     void NotifyTemperature();
     void NotifyHumidity();
 

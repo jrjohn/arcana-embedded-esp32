@@ -66,3 +66,16 @@ Tests/mocks/esp_http_client_stub.cpp
 Tests/mocks/mbedtls_wrap.cpp
 Tests/mocks/impl
 Tests/mocks/BleService.hpp
+Tests/test_ble_transport.cpp
+Tests/test_app_container.cpp
+Tests/mocks/container
+Tests/mocks/bluedroid_fake.h
+Tests/mocks/bluedroid_fake.cpp
+Tests/mocks/esp_gap_ble_api.h
+Tests/mocks/esp_gatts_api.h
+Tests/mocks/esp_gattc_api.h
+Tests/mocks/esp_gatt_common_api.h
+Tests/mocks/esp_bt.h
+Tests/mocks/esp_bt_main.h
+Tests/mocks/driver/rmt_tx.h
+Tests/mocks/driver/rmt_encoder.h
