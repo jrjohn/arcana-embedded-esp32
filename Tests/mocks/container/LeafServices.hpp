@@ -1,8 +1,8 @@
 #pragma once
-// Stand-ins for the services test_app_container does not exercise (sensor chip, LED, LCD,
-// SD benchmark, registration, upload, OTA, diagnostics, board driver). They shadow the
+// Stand-ins for the services test_app_container does not exercise (LED, LCD, SD benchmark,
+// registration, upload, OTA, diagnostics, board driver). They shadow the
 // "impl/XServiceImpl.hpp" headers so the real AppContainer.cpp links on the host around
-// the real BLE, Wi-Fi, MQTT, command, timer and freeze-guard services.
+// the real BLE, Wi-Fi, MQTT, sensor, command, timer and freeze-guard services.
 #include <vector>
 #include "DiagnosticService.hpp"
 #include "DriverService.hpp"
@@ -12,7 +12,6 @@
 #include "OtaService.hpp"
 #include "RegistrationService.hpp"
 #include "SdBenchmarkService.hpp"
-#include "SensorService.hpp"
 
 #define LEAF_LIFECYCLE()                          \
     esp_err_t init_HAL() override { return ESP_OK; } \
@@ -21,15 +20,6 @@
     void stop() override {}
 
 namespace Arcana {
-namespace Sensor {
-struct SensorServiceImpl : SensorService {
-    Observable<SensorData> data;          // synchronous: Notify() runs the subscribers
-    Observable<SensorError> errors;
-    SensorServiceImpl() { output.DataEvents = &data; output.ErrorEvents = &errors; }
-    static SensorService& getInstance() { static SensorServiceImpl s; return s; }
-    LEAF_LIFECYCLE()
-};
-}
 namespace Led {
 struct LedServiceImpl : LedService {
     static LedService& getInstance() { static LedServiceImpl s; return s; }

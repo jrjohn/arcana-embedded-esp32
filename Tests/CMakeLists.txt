@@ -733,7 +733,7 @@ target_link_libraries(test_ble_transport PRIVATE GTest::gtest_main esp_stubs)
 add_test(NAME test_ble_transport COMMAND test_ble_transport)
 
 # test_app_container: the real AppContainer::run() with the real BLE / Wi-Fi / MQTT /
-# command / timer / freeze-guard services; mocks/container/ shadows the other impl headers.
+# sensor / command / timer / freeze-guard services; mocks/container/ shadows the other impl headers.
 if(MBEDTLS_INCLUDE_DIR AND MBEDCRYPTO_LIB AND EXISTS ${NANOPB_DIR}/pb_encode.c)
     add_executable(test_app_container
         test_app_container.cpp
@@ -743,6 +743,7 @@ if(MBEDTLS_INCLUDE_DIR AND MBEDCRYPTO_LIB AND EXISTS ${NANOPB_DIR}/pb_encode.c)
         ${MAIN_DIR}/share/transport/mqtt/impl/MqttTransportServiceImpl.cpp
         ${SVC_IMPL_DIR}/CommandBridgeServiceImpl.cpp
         ${SVC_IMPL_DIR}/CommandServiceImpl.cpp
+        ${SVC_IMPL_DIR}/SensorServiceImpl.cpp
         ${SVC_IMPL_DIR}/TimerServiceImpl.cpp
         ${SVC_IMPL_DIR}/FreezeGuardServiceImpl.cpp
         ${CMD_SRC}/CommandDispatcher.cpp
@@ -762,6 +763,7 @@ if(MBEDTLS_INCLUDE_DIR AND MBEDCRYPTO_LIB AND EXISTS ${NANOPB_DIR}/pb_encode.c)
     target_include_directories(test_app_container PRIVATE
         ${MOCKS_DIR}/container ${BLE_INC} ${COMMON_INCS}
         ${MAIN_DIR}/share ${MAIN_DIR}/share/transport/mqtt ${MAIN_DIR}/share/transport/wifi
+        ${MAIN_DIR}/esp32   # BoardConfig.hpp; the test supplies Board::createSensor()
         ${MBEDTLS_INCLUDE_DIR} ${NANOPB_DIR}/include)
     target_compile_definitions(test_app_container PRIVATE
         CONFIG_EXAMPLE_CONNECT_WIFI=1 CONFIG_EXAMPLE_WIFI_CONN_MAX_RETRY=6
