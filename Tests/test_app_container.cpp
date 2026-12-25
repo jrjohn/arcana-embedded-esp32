@@ -12,8 +12,10 @@
 #include "esp_system.h"
 #include "esp_task_wdt.h"
 #include "impl/AtsStorageServiceImpl.hpp"
+#include "impl/MqttTransportServiceImpl.hpp"
 #include "impl/SensorServiceImpl.hpp"
 #include "impl/WifiServiceImpl.hpp"
+#include "mqtt_client.h"
 #include "wifi_fake.h"
 
 using namespace Arcana;
@@ -80,6 +82,9 @@ void write(uint16_t conn, uint16_t handle, std::vector<uint8_t> v) {
     gatts(ESP_GATTS_WRITE_EVT, p);
 }
 
+// The plaintext Ping frame documented in the README.
+const std::vector<uint8_t> kPing = {0xAC, 0xDA, 0x01, 0x01, 0x00, 0x04, 0x00, 0x08, 0x00, 0x10, 0x01, 0xF8, 0x3F};
+
 struct AppContainerTest : ::testing::Test {
     static void SetUpTestSuite() {
         g_test_vtaskdelay_advances_tick = true;
@@ -138,8 +143,7 @@ TEST_F(AppContainerTest, SensorReadingReachesTheSubscribedBleClient) {
 
 TEST_F(AppContainerTest, PingWrittenOverBleIsAnsweredOnTheResponseCharacteristic) {
     write(1, kBase + ATTR_RSP_CCCD, {1, 0});
-    // The plaintext Ping frame documented in the README.
-    write(1, kBase + ATTR_CMD_VAL, {0xAC, 0xDA, 0x01, 0x01, 0x00, 0x04, 0x00, 0x08, 0x00, 0x10, 0x01, 0xF8, 0x3F});
+    write(1, kBase + ATTR_CMD_VAL, kPing);
     ASSERT_EQ(g_test_ble.sends.size(), 1u);
     EXPECT_EQ(g_test_ble.sends[0].conn, 1);
     EXPECT_EQ(g_test_ble.sends[0].handle, kBase + ATTR_RSP_VAL);
@@ -150,4 +154,40 @@ TEST_F(AppContainerTest, PingWrittenOverBleIsAnsweredOnTheResponseCharacteristic
     g_test_ble.sends.clear();
     write(1, kBase + ATTR_CMD_VAL, {0xAC, 0xDA, 0x01, 0x01, 0x00, 0x04, 0x00, 0x08, 0x00, 0x10, 0x01, 0xF8, 0x3E});
     EXPECT_TRUE(g_test_ble.sends.empty()) << "bad CRC must not be answered";
+}
+
+TEST_F(AppContainerTest, SamePingOverMqttIsAnsweredOnTheResponseTopicNotOverBle) {
+    ASSERT_NE(g_test_mqtt.handler, nullptr);
+    char topic[] = "arcana/cmd";
+    std::vector<uint8_t> frame = kPing;
+    esp_mqtt_event_t e{};
+    auto fire = [&](esp_mqtt_event_id_t id) {
+        e.event_id = id;
+        g_test_mqtt.handler(g_test_mqtt.handlerArg, "MQTT", id, &e);
+        // On the device a task drains these queues; here the test does.
+        auto& out = Mqtt::MqttTransportServiceImpl::getInstance().output;
+        while (out.ConnectionStatus->ProcessOneAsyncEvent()) {}
+        while (out.CommandEvents->ProcessOneAsyncEvent()) {}
+    };
+    fire(MQTT_EVENT_CONNECTED);
+    EXPECT_STREQ(g_test_mqtt.lastSubscribeTopic, "arcana/cmd");
+    e.topic = topic;
+    e.topic_len = sizeof topic - 1;
+    e.data = reinterpret_cast<char*>(frame.data());
+    e.data_len = static_cast<int>(frame.size());
+    const int before = g_test_mqtt.publishCalls;
+    fire(MQTT_EVENT_DATA);
+    EXPECT_EQ(g_test_mqtt.publishCalls, before + 1);
+    EXPECT_STREQ(g_test_mqtt.lastPublishTopic, "arcana/rsp");
+    EXPECT_EQ(static_cast<uint8_t>(g_test_mqtt.lastPublishData[0]), 0xAC);
+    EXPECT_TRUE(g_test_ble.sends.empty());
+}
+
+TEST_F(AppContainerTest, BleDisconnectReachesTheBridgeAndTheLinkIsGone) {   // last: ends the BLE session
+    esp_ble_gatts_cb_param_t p{};
+    p.disconnect.conn_id = 1;
+    gatts(ESP_GATTS_DISCONNECT_EVT, p);
+    EXPECT_EQ(BleGattServer::Instance().GetConnectionCount(), 0);
+    write(1, kBase + ATTR_CMD_VAL, kPing);
+    EXPECT_TRUE(g_test_ble.sends.empty());
 }
