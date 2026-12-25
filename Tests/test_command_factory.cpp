@@ -1,4 +1,6 @@
 #include <gtest/gtest.h>
+#include <fstream>
+#include <string>
 #include "CommandFactory.hpp"
 #include "ICommand.hpp"
 #include "ObservableSensor.hpp"
@@ -111,7 +113,7 @@ TEST(CommandFactoryTest, GetSensorDataReturnsPayloadOnSuccess) {
     EXPECT_EQ(rsp.PayloadLen, 12);  // float + float + uint32_t
 }
 
-TEST(CommandFactoryTest, SetNotifyIntervalRejectsOutOfRangeValues) {
+TEST(CommandFactoryTest, SetNotifyIntervalAccepts1000To60000MsOnly) {
     Arcana::Sensor::ObservableSensor sensor;
     auto factory = makeFactoryWithSensor(&sensor);
     auto cmd = factory.Create(Cluster::Sensor, SensorCmd::SetNotifyInterval);
@@ -121,15 +123,26 @@ TEST(CommandFactoryTest, SetNotifyIntervalRejectsOutOfRangeValues) {
     req.Command = SensorCmd::SetNotifyInterval;
     req.PayloadLen = sizeof(uint32_t);
 
-    // Below valid range (< 100)
-    uint32_t tooSmall = 50;
-    memcpy(req.Payload, &tooSmall, sizeof(uint32_t));
-    EXPECT_EQ(cmd->Execute(req).Status, kStatusInvalidParam);
+    for (uint32_t ms : {0u, 100u, 999u, 60001u}) {
+        memcpy(req.Payload, &ms, sizeof(uint32_t));
+        EXPECT_EQ(cmd->Execute(req).Status, kStatusInvalidParam) << ms;
+    }
+    for (uint32_t ms : {1000u, 60000u}) {
+        memcpy(req.Payload, &ms, sizeof(uint32_t));
+        EXPECT_EQ(cmd->Execute(req).Status, kStatusOk) << ms;
+    }
+}
 
-    // Above valid range (> 60000)
-    uint32_t tooBig = 70000;
-    memcpy(req.Payload, &tooBig, sizeof(uint32_t));
-    EXPECT_EQ(cmd->Execute(req).Status, kStatusInvalidParam);
+// Kconfig cannot read a C++ constant, so this keeps the two copies of the range equal.
+TEST(CommandFactoryTest, SensorIntervalLimitsMatchKconfig) {
+    std::ifstream f(KCONFIG_PATH);
+    ASSERT_TRUE(f) << KCONFIG_PATH;
+    std::string line;
+    while (std::getline(f, line) && line.find("config DHT_SENSOR_READ_INTERVAL_MS") == std::string::npos) {}
+    while (std::getline(f, line) && line.find("range ") == std::string::npos) {}
+    using Cfg = Arcana::Sensor::SensorConfig;
+    EXPECT_EQ(line.substr(line.find("range ")), "range " + std::to_string(Cfg::kMinReadIntervalMs) + " " +
+                                                    std::to_string(Cfg::kMaxReadIntervalMs));
 }
 
 TEST(CommandFactoryTest, SetNotifyIntervalAcceptsValidValue) {

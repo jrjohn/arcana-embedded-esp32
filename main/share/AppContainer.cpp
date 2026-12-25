@@ -270,9 +270,6 @@ void AppContainer::wireServices() {
     // Wire MQTT <- Sensor (publish temperature/humidity)
     mMqtt->input.SensorDataEvents = mSensor->output.DataEvents;
 
-    // Wire Command <- Sensor
-    mCommand->input.Sensor = mSensor->output.Sensor;
-
     // Wire Command <- OTA (Ota::StartUpdate / GetProgress)
     mCommand->input.Ota = mOta;
 
@@ -342,7 +339,9 @@ void AppContainer::initServices() {
     // BLE init (subscribes to sensor data)
     ESP_ERROR_CHECK(mBle->init());
 
-    // Command service init (creates factory, dispatcher, key exchange)
+    // Command service init (creates factory, dispatcher, key exchange).
+    // Wired here, not in wireServices(): output.Sensor is null until mSensor->init_HAL().
+    mCommand->input.Sensor = mSensor->output.Sensor;
     ESP_ERROR_CHECK(mCommand->init());
 
     // Wire bridge inputs (must be after command init, BLE init, MQTT init)

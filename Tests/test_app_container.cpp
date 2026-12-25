@@ -1,13 +1,15 @@
 // Boots the real AppContainer on the host (AppContainer::run, unmodified) around the real
-// BLE, Wi-Fi, MQTT, command, timer and freeze-guard services, over the fakes in mocks/.
+// BLE, Wi-Fi, MQTT, sensor, command, timer and freeze-guard services, over the fakes in mocks/.
 // Every assertion here depends on a line of wiring in AppContainer.cpp: remove the line and
-// the test goes red. Sensor, display, storage, registration, upload and OTA are stand-ins
+// the test goes red. The sensor chip, display, storage, registration, upload and OTA are stand-ins
 // (mocks/container/).
 #include <gtest/gtest.h>
 #include <cstring>
 #include <vector>
 #include "AppContainer.hpp"
 #include "BleService.hpp"
+#include "BoardConfig.hpp"
+#include "FrameCodec.hpp"
 #include "bluedroid_fake.h"
 #include "esp_system.h"
 #include "esp_task_wdt.h"
@@ -31,8 +33,23 @@ extern bool g_test_vtaskdelay_advances_tick;
 extern TickType_t g_test_tick_count;
 extern void (*g_test_vtaskdelay_hook)(int);
 
+extern TaskFunction_t g_test_last_task_fn;
+
 namespace {
 struct StopRun {};
+
+// The board's sensor chip: a fixed reading instead of a DHT / die-temperature read.
+struct FakeChip : Sensor::ObservableSensor {
+    FakeChip() : ObservableSensor(Sensor::SensorConfig().WithId(1).WithInterval(2000)) {}
+    esp_err_t result = ESP_OK;
+    esp_err_t ReadHardware(Sensor::SensorData& d) override {
+        if (result != ESP_OK) return result;
+        d.Temperature = 21.5f;
+        d.Humidity = 48.25f;
+        d.TimestampMs = 0x01020304;
+        return ESP_OK;
+    }
+} gChip;
 constexpr uint16_t kBase = 40;
 constexpr uint32_t kMin = 60 * 1000;
 
@@ -85,6 +102,28 @@ void write(uint16_t conn, uint16_t handle, std::vector<uint8_t> v) {
 // The plaintext Ping frame documented in the README.
 const std::vector<uint8_t> kPing = {0xAC, 0xDA, 0x01, 0x01, 0x00, 0x04, 0x00, 0x08, 0x00, 0x10, 0x01, 0xF8, 0x3F};
 
+// Wraps an encoded CmdRequest / CmdResponse in the Arcana frame.
+std::vector<uint8_t> framed(const std::vector<uint8_t>& pb) {
+    uint8_t buf[64];
+    size_t len = 0;
+    EXPECT_TRUE(Command::FrameCodec::Frame(pb.data(), pb.size(), buf, sizeof buf, len, Command::FrameCodec::kFlagFin, 0));
+    return {buf, buf + len};
+}
+
+// Runs one pass of the chip's real task body; returns how long it then sleeps.
+uint32_t oneSensorCycle() {
+    static Sensor::ObservableSensor probe;               // only to learn the task entry point
+    static const TaskFunction_t entry = [] { probe.Start(); return g_test_last_task_fn; }();
+    const uint32_t before = g_test_tick_count;
+    g_test_vtaskdelay_hook = [](int) { throw StopRun{}; };
+    try { entry(&gChip); } catch (const StopRun&) {}
+    g_test_vtaskdelay_hook = nullptr;
+    auto& out = Sensor::SensorServiceImpl::getInstance().output;
+    while (out.DataEvents->ProcessOneAsyncEvent()) {}    // on the device tasks drain these
+    while (out.ErrorEvents->ProcessOneAsyncEvent()) {}
+    return g_test_tick_count - before;
+}
+
 struct AppContainerTest : ::testing::Test {
     static void SetUpTestSuite() {
         g_test_vtaskdelay_advances_tick = true;
@@ -111,6 +150,8 @@ struct AppContainerTest : ::testing::Test {
 };
 }
 
+Sensor::ObservableSensor& Board::createSensor() { return gChip; }
+
 TEST_F(AppContainerTest, BootRetriesWifiThenSyncsTimeAndReachesTheMainLoop) {
     EXPECT_TRUE(gObs.reachedLoop);
     EXPECT_TRUE(gObs.bootConnected);
@@ -134,9 +175,7 @@ TEST_F(AppContainerTest, BleIsStarted) {
 
 TEST_F(AppContainerTest, SensorReadingReachesTheSubscribedBleClient) {
     write(1, kBase + ATTR_TEMP_CCCD, {1, 0});
-    Sensor::SensorData d{};
-    d.Temperature = 21.5f;
-    Sensor::SensorServiceImpl::getInstance().output.DataEvents->Notify(d);
+    oneSensorCycle();
     ASSERT_EQ(g_test_ble.sends.size(), 1u);
     EXPECT_EQ(g_test_ble.sends[0].value, (std::vector<uint8_t>{0x66, 0x08}));   // 2150 LE
 }
@@ -181,6 +220,61 @@ TEST_F(AppContainerTest, SamePingOverMqttIsAnsweredOnTheResponseTopicNotOverBle)
     EXPECT_STREQ(g_test_mqtt.lastPublishTopic, "arcana/rsp");
     EXPECT_EQ(static_cast<uint8_t>(g_test_mqtt.lastPublishData[0]), 0xAC);
     EXPECT_TRUE(g_test_ble.sends.empty());
+}
+
+// Replies are compared byte for byte: the wire format is a contract with devices in the field.
+TEST_F(AppContainerTest, GetDataIsAnsweredWithTheLastSensorReading) {
+    write(1, kBase + ATTR_RSP_CCCD, {1, 0});
+    write(1, kBase + ATTR_TEMP_CCCD, {0, 0});
+    oneSensorCycle();
+    write(1, kBase + ATTR_CMD_VAL, framed({0x08, 0x01, 0x10, 0x01}));
+    ASSERT_EQ(g_test_ble.sends.size(), 1u);
+    EXPECT_EQ(g_test_ble.sends[0].handle, kBase + ATTR_RSP_VAL);
+    EXPECT_EQ(g_test_ble.sends[0].value,
+              framed({0x08, 0x01, 0x10, 0x01, 0x22, 0x0C,      // status 0 is omitted by protobuf
+                      0x00, 0x00, 0xAC, 0x41,                  // 21.5f
+                      0x00, 0x00, 0x41, 0x42,                  // 48.25f
+                      0x04, 0x03, 0x02, 0x01}));               // timestamp
+}
+
+TEST_F(AppContainerTest, FailedReadIsReportedAndGetDataKeepsTheLastGoodReading) {
+    write(1, kBase + ATTR_RSP_CCCD, {1, 0});
+    write(1, kBase + ATTR_TEMP_CCCD, {0, 0});
+    oneSensorCycle();
+    write(1, kBase + ATTR_CMD_VAL, framed({0x08, 0x01, 0x10, 0x01}));
+    std::vector<int> errors;
+    auto* events = Sensor::SensorServiceImpl::getInstance().output.ErrorEvents;
+    const auto id = events->Subscribe([&](const Sensor::SensorError& e) { errors.push_back(e.ErrorCode); });
+    gChip.result = ESP_ERR_TIMEOUT;
+    oneSensorCycle();
+    gChip.result = ESP_OK;
+    events->Unsubscribe(id);
+    EXPECT_EQ(errors, std::vector<int>{ESP_ERR_TIMEOUT});
+    write(1, kBase + ATTR_CMD_VAL, framed({0x08, 0x01, 0x10, 0x01}));
+    ASSERT_EQ(g_test_ble.sends.size(), 2u);
+    EXPECT_EQ(g_test_ble.sends[1].value, g_test_ble.sends[0].value);
+}
+
+TEST_F(AppContainerTest, SetNotifyIntervalChangesHowOftenTheSensorIsRead) {
+    write(1, kBase + ATTR_RSP_CCCD, {1, 0});
+    write(1, kBase + ATTR_TEMP_CCCD, {0, 0});
+    EXPECT_EQ(oneSensorCycle(), 2000u);
+    write(1, kBase + ATTR_CMD_VAL, framed({0x08, 0x01, 0x10, 0x02, 0x1A, 0x04, 0x88, 0x13, 0x00, 0x00}));   // 5000 ms
+    ASSERT_EQ(g_test_ble.sends.size(), 1u);
+    EXPECT_EQ(g_test_ble.sends[0].value, framed({0x08, 0x01, 0x10, 0x02, 0x22, 0x04, 0x88, 0x13, 0x00, 0x00}));
+    EXPECT_EQ(oneSensorCycle(), 5000u);
+
+    g_test_ble.sends.clear();
+    write(1, kBase + ATTR_CMD_VAL, framed({0x08, 0x01, 0x10, 0x02, 0x1A, 0x04, 0xE7, 0x03, 0x00, 0x00}));   // 999 ms: refused
+    ASSERT_EQ(g_test_ble.sends.size(), 1u);
+    EXPECT_EQ(g_test_ble.sends[0].value, framed({0x08, 0x01, 0x10, 0x02, 0x18, 0x02}));
+    EXPECT_EQ(oneSensorCycle(), 5000u) << "a refused command must not change the interval";
+
+    g_test_ble.sends.clear();
+    write(1, kBase + ATTR_CMD_VAL, framed({0x08, 0x01, 0x10, 0x02, 0x1A, 0x04, 0xE8, 0x03, 0x00, 0x00}));   // 1000 ms: shortest
+    ASSERT_EQ(g_test_ble.sends.size(), 1u);
+    EXPECT_EQ(g_test_ble.sends[0].value, framed({0x08, 0x01, 0x10, 0x02, 0x22, 0x04, 0xE8, 0x03, 0x00, 0x00}));
+    EXPECT_EQ(oneSensorCycle(), 1000u);
 }
 
 TEST_F(AppContainerTest, BleDisconnectReachesTheBridgeAndTheLinkIsGone) {   // last: ends the BLE session

@@ -252,6 +252,7 @@ menu "Observable Sensor Configuration"
         config DHT_SENSOR_READ_INTERVAL_MS
             int "DHT reading interval (ms)"
             default 2000
+            # Same limits as SensorConfig::kMin/kMaxReadIntervalMs (SensorTypes.hpp).
             range 1000 60000
             help
                 Interval between DHT sensor readings.

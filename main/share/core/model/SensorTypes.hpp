@@ -192,6 +192,11 @@ struct LifecycleEvent : public IModel {
  * @brief Sensor configuration
  */
 struct SensorConfig {
+    /// Accepted read interval. Same range as DHT_SENSOR_READ_INTERVAL_MS in Kconfig.projbuild
+    /// (a host test compares the two): a DHT11 needs about 1 s between reads.
+    static constexpr uint32_t kMinReadIntervalMs = 1000;
+    static constexpr uint32_t kMaxReadIntervalMs = 60000;
+
     uint8_t SensorId;                   ///< Unique sensor identifier
     uint32_t ReadIntervalMs;            ///< Reading interval in ms
     int32_t ThresholdHigh;              ///< High threshold (0 = disabled)

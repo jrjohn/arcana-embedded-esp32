@@ -26,7 +26,8 @@ public:
         uint32_t intervalMs = 0;
         memcpy(&intervalMs, request.Payload, sizeof(uint32_t));
 
-        if (intervalMs < 100 || intervalMs > 60000) {
+        if (intervalMs < Sensor::SensorConfig::kMinReadIntervalMs ||
+            intervalMs > Sensor::SensorConfig::kMaxReadIntervalMs) {
             rsp.Status = kStatusInvalidParam;
             return rsp;
         }
