@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.7.0](https://github.com/jrjohn/arcana-embedded-esp32/compare/v1.6.3...v1.7.0) (2026-12-25)
+
+
+### Features
+
+* BLE GATT 伺服器與 WiFi/SNTP 移除 Experimental,補主機測試並修正 WiFi 重連 ([#69](https://github.com/jrjohn/arcana-embedded-esp32/issues/69)) ([f4d6d21](https://github.com/jrjohn/arcana-embedded-esp32/commit/f4d6d2173d0fd1269efec7bf1e1abbccd57e1fb4))
+
 ## [1.6.3](https://github.com/jrjohn/arcana-embedded-esp32/compare/v1.6.2...v1.6.3) (2026-12-22)
 
 
