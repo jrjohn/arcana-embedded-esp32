@@ -307,6 +307,8 @@ if(MBEDTLS_INCLUDE_DIR AND MBEDCRYPTO_LIB)
         ${MBEDTLS_INCLUDE_DIR}
         ${BLE_INC}
     )
+    target_compile_definitions(test_command_factory PRIVATE
+        KCONFIG_PATH="${MAIN_DIR}/Kconfig.projbuild")
     target_compile_options(test_command_factory PRIVATE ${MBEDTLS_COMPAT_FLAGS})
     target_link_libraries(test_command_factory PRIVATE
         GTest::gtest_main

@@ -265,10 +265,16 @@ TEST_F(AppContainerTest, SetNotifyIntervalChangesHowOftenTheSensorIsRead) {
     EXPECT_EQ(oneSensorCycle(), 5000u);
 
     g_test_ble.sends.clear();
-    write(1, kBase + ATTR_CMD_VAL, framed({0x08, 0x01, 0x10, 0x02, 0x1A, 0x04, 0x63, 0x00, 0x00, 0x00}));   // 99 ms: refused
+    write(1, kBase + ATTR_CMD_VAL, framed({0x08, 0x01, 0x10, 0x02, 0x1A, 0x04, 0xE7, 0x03, 0x00, 0x00}));   // 999 ms: refused
     ASSERT_EQ(g_test_ble.sends.size(), 1u);
     EXPECT_EQ(g_test_ble.sends[0].value, framed({0x08, 0x01, 0x10, 0x02, 0x18, 0x02}));
-    EXPECT_EQ(oneSensorCycle(), 5000u);
+    EXPECT_EQ(oneSensorCycle(), 5000u) << "a refused command must not change the interval";
+
+    g_test_ble.sends.clear();
+    write(1, kBase + ATTR_CMD_VAL, framed({0x08, 0x01, 0x10, 0x02, 0x1A, 0x04, 0xE8, 0x03, 0x00, 0x00}));   // 1000 ms: shortest
+    ASSERT_EQ(g_test_ble.sends.size(), 1u);
+    EXPECT_EQ(g_test_ble.sends[0].value, framed({0x08, 0x01, 0x10, 0x02, 0x22, 0x04, 0xE8, 0x03, 0x00, 0x00}));
+    EXPECT_EQ(oneSensorCycle(), 1000u);
 }
 
 TEST_F(AppContainerTest, BleDisconnectReachesTheBridgeAndTheLinkIsGone) {   // last: ends the BLE session
