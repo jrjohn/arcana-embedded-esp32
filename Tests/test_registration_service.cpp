@@ -156,6 +156,10 @@ static TestCompany& company() { static TestCompany c; return c; }
 
 namespace Arcana::Registration {
 struct RegistrationServiceTestAccess {
+    // mServerPub follows the device key in the object.
+    static void fillServerPub(Arcana::Registration::RegistrationServiceImpl& s, uint8_t v) {
+        memset(s.mServerPub, v, sizeof(s.mServerPub));
+    }
 #ifndef ARCANA_REG_CONTROL_OLD
     static void setTrustAnchor(RegistrationServiceImpl& r, const uint8_t* k) { r.mTrustAnchor = k; }
 #endif
@@ -358,7 +362,9 @@ TEST_F(RegistrationServiceTest, RefreshTokenFailsWhenHttpFails) {
 TEST_F(RegistrationServiceTest, PublicKeyFieldIsTheKeyPaddedWithZeros) {
     auto& svc = RegistrationServiceImpl::getInstance();
     http_test_set_response(nullptr, 0, 500);
+    RegistrationServiceTestAccess::fillServerPub(svc, 0xEE);
     svc.doRegistration();
+    RegistrationServiceTestAccess::fillServerPub(svc, 0);
     const uint8_t* data = http_test_get_last_post_data();
     ASSERT_NE(data, nullptr);
     const std::vector<uint8_t> post(data, data + http_test_get_last_post_len());
