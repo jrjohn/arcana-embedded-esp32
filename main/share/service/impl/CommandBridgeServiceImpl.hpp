@@ -21,6 +21,10 @@ private:
     CommandBridgeServiceImpl(const CommandBridgeServiceImpl&) = delete;
     CommandBridgeServiceImpl& operator=(const CommandBridgeServiceImpl&) = delete;
 
+    void send(Command::CommandSource source, uint16_t connId, const uint8_t* frame, size_t len);
+    void answerOtherVersion(Command::CommandSource source, uint16_t connId,
+                            const uint8_t* data, size_t len);
+
     Command::CommandCodec mCodec;
 };
 

@@ -344,6 +344,7 @@ if(MBEDTLS_INCLUDE_DIR AND MBEDCRYPTO_LIB)
             ${CMD_CODEC}/CommandCodec.cpp
             ${CMD_SECURITY}/CryptoEngine.cpp
             ${CMD_SECURITY}/KeyExchangeManager.cpp   # CommandCodec references kex symbols even in plaintext mode
+            ${CMD_SECURITY}/HandshakeCipher.cpp
             ${CMD_CODEC}/arcana_cmd.pb.c
             ${NANOPB_DIR}/pb_common.c
             ${NANOPB_DIR}/pb_encode.c
@@ -371,6 +372,7 @@ if(MBEDTLS_INCLUDE_DIR AND MBEDCRYPTO_LIB)
             ${CMD_CODEC}/CommandCodec.cpp
             ${CMD_SECURITY}/CryptoEngine.cpp
             ${CMD_SECURITY}/KeyExchangeManager.cpp
+            ${CMD_SECURITY}/HandshakeCipher.cpp
             ${CMD_CODEC}/arcana_cmd.pb.c
             ${NANOPB_DIR}/pb_common.c
             ${NANOPB_DIR}/pb_encode.c
@@ -402,6 +404,7 @@ if(MBEDTLS_INCLUDE_DIR AND MBEDCRYPTO_LIB)
     add_executable(test_key_exchange_manager
         test_key_exchange_manager.cpp
         ${CMD_SECURITY}/KeyExchangeManager.cpp
+        ${CMD_SECURITY}/HandshakeCipher.cpp
         ${CMD_SECURITY}/CryptoEngine.cpp
     )
     target_include_directories(test_key_exchange_manager PRIVATE
@@ -427,6 +430,7 @@ if(MBEDTLS_INCLUDE_DIR AND MBEDCRYPTO_LIB)
             test_kex_failure_injection.cpp
             mocks/mbedtls_wrap.cpp
             ${CMD_SECURITY}/KeyExchangeManager.cpp
+            ${CMD_SECURITY}/HandshakeCipher.cpp
             ${CMD_SECURITY}/CryptoEngine.cpp
             ${CMD_CODEC}/CommandCodec.cpp
             ${CMD_CODEC}/arcana_cmd.pb.c
@@ -737,8 +741,8 @@ add_test(NAME test_ble_transport COMMAND test_ble_transport)
 # test_app_container: the real AppContainer::run() with the real BLE / Wi-Fi / MQTT /
 # sensor / command / timer / freeze-guard services; mocks/container/ shadows the other impl headers.
 if(MBEDTLS_INCLUDE_DIR AND MBEDCRYPTO_LIB AND EXISTS ${NANOPB_DIR}/pb_encode.c)
-    add_executable(test_app_container
-        test_app_container.cpp
+    # test_command_session: the same boot, built with command encryption
+    set(APP_CONTAINER_SRCS
         ${MAIN_DIR}/share/AppContainer.cpp
         ${BLE_SRCS}
         ${MAIN_DIR}/share/transport/wifi/impl/WifiServiceImpl.cpp
@@ -754,6 +758,7 @@ if(MBEDTLS_INCLUDE_DIR AND MBEDCRYPTO_LIB AND EXISTS ${NANOPB_DIR}/pb_encode.c)
         ${CMD_CODEC}/arcana_cmd.pb.c
         ${CMD_SECURITY}/CryptoEngine.cpp
         ${CMD_SECURITY}/KeyExchangeManager.cpp
+        ${CMD_SECURITY}/HandshakeCipher.cpp
         ${CORE_EVENT}/ObservableSensor.cpp
         ${NANOPB_DIR}/pb_common.c
         ${NANOPB_DIR}/pb_encode.c
@@ -762,18 +767,31 @@ if(MBEDTLS_INCLUDE_DIR AND MBEDCRYPTO_LIB AND EXISTS ${NANOPB_DIR}/pb_encode.c)
         mocks/mqtt_client_stub.cpp
         mocks/Ssd1306_stub.cpp
     )
-    target_include_directories(test_app_container PRIVATE
-        ${MOCKS_DIR}/container ${BLE_INC} ${COMMON_INCS}
-        ${MAIN_DIR}/share ${MAIN_DIR}/share/transport/mqtt ${MAIN_DIR}/share/transport/wifi
-        ${MAIN_DIR}/esp32   # BoardConfig.hpp; the test supplies Board::createSensor()
-        ${MBEDTLS_INCLUDE_DIR} ${NANOPB_DIR}/include)
-    target_compile_definitions(test_app_container PRIVATE
-        CONFIG_EXAMPLE_CONNECT_WIFI=1 CONFIG_EXAMPLE_WIFI_CONN_MAX_RETRY=6
-        CONFIG_ESP_TASK_WDT_TIMEOUT_S=10 CONFIG_ESP_TASK_WDT_PANIC=1
-        CONFIG_TIMER_FAST_INTERVAL_MS=100 CONFIG_TIMER_BASE_INTERVAL_MS=1000
-        CONFIG_BROKER_URL="mqtts://broker.example:8883" CONFIG_MQTT_SVC_CMD_TOPIC="arcana/cmd")
-    target_compile_options(test_app_container PRIVATE ${MBEDTLS_COMPAT_FLAGS})
-    target_link_libraries(test_app_container PRIVATE GTest::gtest_main esp_stubs ${MBEDCRYPTO_LIB})
-    add_test(NAME test_app_container COMMAND test_app_container)
+    add_executable(test_app_container test_app_container.cpp ${APP_CONTAINER_SRCS})
+    add_executable(test_command_session test_command_session.cpp ${APP_CONTAINER_SRCS})
+    foreach(t test_app_container test_command_session)
+        target_include_directories(${t} PRIVATE
+            ${MOCKS_DIR}/container ${BLE_INC} ${COMMON_INCS}
+            ${MAIN_DIR}/share ${MAIN_DIR}/share/transport/mqtt ${MAIN_DIR}/share/transport/wifi
+            ${MAIN_DIR}/esp32   # BoardConfig.hpp; the test supplies Board::createSensor()
+            ${MBEDTLS_INCLUDE_DIR} ${NANOPB_DIR}/include)
+        target_compile_definitions(${t} PRIVATE
+            CONFIG_EXAMPLE_CONNECT_WIFI=1 CONFIG_EXAMPLE_WIFI_CONN_MAX_RETRY=6
+            CONFIG_ESP_TASK_WDT_TIMEOUT_S=10 CONFIG_ESP_TASK_WDT_PANIC=1
+            CONFIG_TIMER_FAST_INTERVAL_MS=100 CONFIG_TIMER_BASE_INTERVAL_MS=1000
+            CONFIG_BROKER_URL="mqtts://broker.example:8883" CONFIG_MQTT_SVC_CMD_TOPIC="arcana/cmd")
+        target_compile_options(${t} PRIVATE ${MBEDTLS_COMPAT_FLAGS})
+        target_link_libraries(${t} PRIVATE GTest::gtest_main esp_stubs ${MBEDCRYPTO_LIB})
+        add_test(NAME ${t} COMMAND ${t})
+    endforeach()
+    target_compile_definitions(test_command_session PRIVATE
+        CONFIG_CMD_ENCRYPTION_ENABLED=1
+        CONFIG_CMD_ENCRYPTION_PSK="000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F"
+        COMMAND_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/vectors/command_v2.txt")
+    # -DARCANA_CMD_CONTROL_OLD=ON: the client speaks frame version 1, for control runs
+    # against main/ from before version 2.
+    if(ARCANA_CMD_CONTROL_OLD)
+        target_compile_definitions(test_command_session PRIVATE ARCANA_CONTROL_OLD)
+    endif()
 endif()
 # demo:end

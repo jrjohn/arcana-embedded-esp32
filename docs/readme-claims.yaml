@@ -32,35 +32,46 @@ claims:
       - DeframeFailsOnCorruptedCRC
       - DeframeRejectsOversizedPayload
   - id: command-pipeline
-    readme: "Encrypted command pipeline"
+    readme: "no command runs without a session"
     wired:
       - CommandCodec
       - CryptoEngine
+      - HandshakeCipher
     tests:
-      - Tests/test_command_codec_encrypted.cpp
-      - RoundTripViaSession
+      - Tests/test_command_session.cpp
+      - BleKeyExchangeThenPing
+      - CommandUnderTheCommandKeyIsNotExecuted
+      - ClientOfAnotherVersionIsToldTheVersion
+      - MatchesTheSharedVectors
       - DecodeRejectsRandomGarbage
   - id: ecdh-sessions
-    readme: "ECDH P-256 session keys"
+    readme: "separate key for each direction, 4 session slots"
     wired:
       - KeyExchangeManager
     tests:
+      - DirectionsUseSeparateKeys
+      - DeviceCannotOpenItsOwnOutput
       - Tests/test_key_exchange_manager.cpp
       - SlotExhaustionAfterFourSessions
       - BleAndMqttSessionsAreIndependent
       - Tests/test_kex_failure_injection.cpp
   - id: replay-protection
-    readme: "Replay protection"
+    readme: "a recorded key exchange gives no usable session"
     wired:
       - CryptoEngine
+      - HandshakeCipher
     tests:
       - DecryptRejectsReplay
+      - ReplayedCommandIsNotAnswered
+      - RecordedTrafficIsUselessAfterARestart
+      - RecordedKeyExchangeIsRefusedInTheSameBoot
   - id: nonce-guard
     readme: "Nonce exhaustion guard"
     wired:
       - CryptoEngine
     tests:
       - RefusesToEncryptOnceTxCounterIsExhausted
+      - RestartNeverRepeatsANonceUnderTheCommandKey
   - id: tofu-registration
     readme: "TOFU device registration over HTTPS"
     wired:
@@ -73,6 +84,7 @@ claims:
       - ServerAuthTamperedServerPubRejected
       - ServerAuthSignatureForOtherDeviceRejected
       - ServerAuthMissingServerPubRejected
+      - PublicKeyFieldIsTheKeyPaddedWithZeros
   - id: arcanats
     readme: "ArcanaTs time-series DB"
     wired:

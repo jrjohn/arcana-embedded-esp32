@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-BLE Command Test — send FrameCodec commands to ESP32 via BLE GATT.
+BLE Command Test — send plaintext FrameCodec commands to ESP32 via BLE GATT.
+
+Only for firmware built with CONFIG_CMD_ENCRYPTION_ENABLED=n. The default build encrypts
+commands: use ble_crypto_test.py.
 
 Requires: pip install bleak
 
@@ -54,6 +57,9 @@ def frame_decode(data):
     plen = struct.unpack("<H", data[5:7])[0]
     if len(data) < 7 + plen + 2:
         return None
+    if data[2] != VERSION:
+        sys.exit(f"The device speaks command protocol version {data[2]}: commands are encrypted, "
+                 "use ble_crypto_test.py")
     return data[7:7+plen], data[3], data[4]
 
 # Protobuf manual encode

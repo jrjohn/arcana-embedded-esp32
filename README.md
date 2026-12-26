@@ -61,9 +61,9 @@ app** yet; the line says what is missing.
 - **Service pattern + AppContainer lifecycle** — abstract service + `impl/`, typed Input/Output wiring, `wireServices → initHAL → wireViews → initServices → startServices`
 - **Observable event system** — sync and async (queue + task) dispatch, RAII `Subscription`
 - **Arcana Frame protocol** — magic + version + flags + stream ID + CRC-16, bounded payload length
-- **Encrypted command pipeline** — nanopb protobuf + AES-256-CCM, one codec shared by BLE and MQTT
-- **ECDH P-256 session keys** (forward secrecy) — HKDF-SHA256 derived, 4 session slots
-- **Replay protection** — RX counter watermark rejects replayed frames
+- **Encrypted command pipeline** — nanopb protobuf + AES-256-CCM, one codec shared by BLE and MQTT; no command runs without a session
+- **ECDH P-256 session keys** (forward secrecy) — HKDF-SHA256 derived, separate key for each direction, 4 session slots
+- **Replay protection** — both sides accept a counter value once, per session; a recorded key exchange gives no usable session
 - **Nonce exhaustion guard** — encryption refused once the TX counter reaches `UINT32_MAX`
 - **TOFU device registration over HTTPS** — server key authenticated by company-key ECDSA signature before any credential is accepted
 - **ArcanaTs time-series DB** — append-only `.ats` files, HW AES-256-CTR (`Esp32AesCtrCipher`) + CRC32
@@ -100,7 +100,7 @@ transport code exists).
 |-----------|-------|-------|
 | **Architecture Pattern** | 9.5/10 | 5-phase AppContainer lifecycle; MVVM display layer; TOFU provisioning; graceful storage degradation; single big `main/` component organised by layer (`service/transport/db/command/view/driver/core`) |
 | **Security** | 9.5/10 | AES-256-CCM commands + ECDH PFS + replay protection + 7 attack mitigations; all device↔cloud transport now TLS (HTTPS registration/upload, MQTTS 8883); registration response on HW AES-256-CTR |
-| **Protocol Design** | 9/10 | Unified Frame + protobuf across BLE/MQTT, shared wire format with STM32 |
+| **Protocol Design** | 9/10 | Unified Frame + protobuf across BLE/MQTT, shared frame format with STM32 (the command payloads differ) |
 | **Extensibility** | 9/10 | New command = 1 class + 1 factory case; new service = abstract + impl |
 | **Observable System** | 9/10 | Sync/async modes, RAII subscription, WeakObserver, 3 template variants |
 | **Storage / Persistence** | 8/10 | ArcanaTs time-series DB, **HW AES-256-CTR** (`Esp32AesCtrCipher`, both ESP32 + ESP32-S3 have AES accelerators; ChaCha20 is the STM32-only path) + CRC32; storage is **power-fail-safe dual-FAT exFAT** (vendored SdFat over ESP-IDF sdspi block I/O) — abrupt power loss can never leave the card unmountable, and a single `.ats` is no longer capped at 4 GB; legacy single-FAT cards auto-migrate on boot; optional SD; graceful degradation |
@@ -123,7 +123,7 @@ transport code exists).
 | 2 | **Task ownership rule** | Most services do not call `xTaskCreate` (exceptions: IoService, AtsStorageService — see Task Ownership Rule). Observable owns dispatch tasks; `esp_timer` owns periodic behavior. Concurrency management is centralized, not scattered across services |
 | 3 | **Dual-rate TimerService** | Single `esp_timer` at 100ms with counter divider for 1000ms. Services choose FastTimer or BaseTimer based on their needs. Adding a new rate is one divider counter away |
 | 4 | **Unified command pipeline** | BLE and MQTT share identical wire format (Frame + protobuf + AES-256-CCM). Single CommandCodec handles both transports |
-| 5 | **Perfect Forward Secrecy** | ECDH P-256 session keys are independent of PSK; compromised PSK does not expose past sessions. Per-connection isolation (4 slots). Duplicate KeyExchange requests rejected (prevents CPU exhaustion and session overwrite) |
+| 5 | **Perfect Forward Secrecy** | ECDH P-256 session keys are independent of PSK; compromised PSK does not expose past sessions. Per-connection isolation (4 slots). A second KeyExchange on a BLE connection is rejected; over MQTT it replaces the session only once the new key has been used |
 | 6 | **Two-stage event pipelines** | Sensor/Timer events flow: sync Observable (producer task) -> async Observable (dedicated dispatch task), cleanly decoupling producers from consumers |
 | 7 | **4-phase Controller lifecycle** | `wireServices -> initHAL -> initServices -> startServices` with SNTP init between WiFi and service start. Late-wiring pattern for bridge inputs ensures dependencies are initialized first |
 | 8 | **Protocol layering** | Frame (magic + CRC) / Encryption (AES-CCM) / Serialization (protobuf) -- each layer is independently testable and transport-agnostic |
@@ -131,10 +131,10 @@ transport code exists).
 | 10 | **Sensor data fan-out** | Single `SensorDataEvents` Observable feeds 3 subscribers (BLE GATT notify, LCD display, MQTT JSON publish) with zero coupling between consumers. Adding a new subscriber is one `input.SensorDataEvents` wire |
 | 11 | **Credentials separation** | WiFi SSID/password and MQTT broker IP stored in gitignored `sdkconfig.credentials`, auto-layered via CMake `SDKCONFIG_DEFAULTS`. No secrets in repository; `sdkconfig.credentials.example` provides template |
 | 12 | **NTP time sync** | SNTP initialized after WiFi, before MQTT start. Non-blocking background sync ensures MQTT sensor payloads carry Unix epoch timestamps instead of boot-relative milliseconds |
-| 13 | **Replay protection** | CryptoEngine tracks RX counter watermark per session; decrypted frames with counter <= last accepted are rejected. Prevents replay of intercepted encrypted commands |
+| 13 | **Replay protection** | CryptoEngine tracks RX counter watermark per session; decrypted frames with counter <= last accepted are rejected. Each boot and each key exchange starts with new keys, so frames recorded earlier do not decrypt |
 | 14 | **Defense-in-depth frame validation** | FrameCodec rejects zero-length payloads and payloads exceeding `kMaxPayloadLen` (300 bytes) before CRC check. Compile-time `static_assert` ensures limit accommodates max encrypted response (289 bytes). Rejects garbage at the earliest layer |
 | 15 | **Value-semantic async events** | All types passed through async Observable queues are POD/value types. `MqttCommandEvent` uses fixed-size `uint8_t[298]` array (not pointer), eliminating use-after-free risk from MQTT buffer recycling |
-| 16 | **Nonce exhaustion guard** | TX counter checked against `UINT32_MAX` before encryption; refuses to encrypt when counter exhausted, preventing nonce reuse that would break AES-CCM confidentiality |
+| 16 | **Nonce exhaustion guard** | TX counter checked against `UINT32_MAX` before encryption; refuses to encrypt when counter exhausted, preventing nonce reuse that would break AES-CCM confidentiality. The persistent command key never encrypts directly: every key exchange message has its own salted key |
 | 17 | **Mutex-protected crypto sessions** | `DecryptWithSession` / `EncryptWithSession` hold `KeyExchangeManager` mutex during the entire crypto operation. Eliminates raw-pointer use-after-free when `RemoveSession` races with decrypt/encrypt on another task |
 | 18 | **BLE client slot thread safety** | `BleGattServer::mClientsMutex` serializes all `mClients[]` access across BTC task (GATTS events), sensor task (`NotifyTemperature`/`NotifyHumidity`), and command response task (`SendCommandResponse`). Prevents cross-core cache incoherence on dual-core ESP32 |
 | 19 | **BLE Prepare Write rejection** | Command characteristic rejects `is_prep` writes with `ESP_GATT_REQ_NOT_SUPPORTED` and zero-length writes with `ESP_GATT_INVALID_ATTR_LEN`, preventing partial frame injection and protocol confusion |
@@ -641,7 +641,7 @@ Every Arcana packet -- whether plaintext or encrypted -- is wrapped in a Frame f
 ```
 Offset:  0     1     2     3     4     5     6     7        7+N   7+N+1
        +-----+-----+-----+-----+-----+-----+-----+--------+-----+-----+
-       | 0xAC| 0xDA| 0x01| Flg | SID |  Length LE | Payload|  CRC-16 LE|
+       | 0xAC| 0xDA| Ver | Flg | SID |  Length LE | Payload|  CRC-16 LE|
        +-----+-----+-----+-----+-----+-----+-----+--------+-----+-----+
        |<- Magic ->| Ver |     |     |<-- 2B  -->|<- N B ->|<-- 2B  -->|
        |                                                    |
@@ -651,11 +651,11 @@ Offset:  0     1     2     3     4     5     6     7        7+N   7+N+1
 | Field | Offset | Size | Value | Description |
 |-------|--------|------|-------|-------------|
 | **Magic** | 0 | 2 | `0xAC 0xDA` | "Arcana Data" identifier |
-| **Version** | 2 | 1 | `0x01` | Protocol version (v1) |
-| **Flags** | 3 | 1 | bitfield | Bit 0: FIN (last frame in stream); bits 1-7 reserved (must be 0) |
+| **Version** | 2 | 1 | `0x01` / `0x02` | `0x01`: registration and plaintext commands. `0x02`: encrypted commands |
+| **Flags** | 3 | 1 | bitfield | Bit 0: FIN (last frame in stream); bit 1: key exchange (version 2 only); bits 2-7 reserved (must be 0) |
 | **Stream ID** | 4 | 1 | `0x00-0xFF` | Stream identifier for request-response correlation |
 | **Length** | 5 | 2 | LE uint16 | Payload length (excludes header and CRC) |
-| **Payload** | 7 | N | -- | Encrypted: `[counter:4][cipher][tag:8]`; Plaintext: raw protobuf |
+| **Payload** | 7 | N | -- | Encrypted: `[counter:4][cipher][tag:8]`; key exchange: `[salt:16]` in front of that; Plaintext: raw protobuf |
 | **CRC-16** | 7+N | 2 | LE uint16 | `esp_crc16_le(0, magic..payload)` (hardware-accelerated on ESP32) |
 
 - **Header**: 7 bytes (Magic + Version + Flags + Stream ID + Length)
@@ -670,7 +670,7 @@ Offset:  0     1     2     3     4     5     6     7        7+N   7+N+1
 | `0x00` | One-shot (no stream, default) |
 | `0x01-0x7F` | Client-initiated (client assigns, server echoes) |
 | `0x80-0xFE` | Server-initiated push |
-| `0xFF` | Reserved |
+| `0xFF` | Version notice: payload is the one version this device speaks |
 
 ### Stream Lifecycle
 
@@ -731,7 +731,7 @@ public:
 
 ### Overview
 
-The CommandService provides a **unified binary command pipeline** shared by BLE and MQTT. Both channels use identical framed protobuf wire format with optional AES-256-CCM encryption.
+The CommandService provides a **unified binary command pipeline** shared by BLE and MQTT. Both channels use identical framed protobuf wire format. AES-256-CCM encryption is on in `sdkconfig.defaults`; a build without it accepts plaintext commands.
 
 ```mermaid
 flowchart TB
@@ -739,7 +739,7 @@ flowchart TB
     MQTT["MQTT (arcana/cmd)"] --> Deframe
 
     Deframe["FrameCodec::Deframe<br/>verify magic + version + CRC-16"]
-    Deframe --> Decode["CommandCodec.DecodeRequest<br/>counter:4 · ciphertext:N · tag:8 → protobuf<br/>session key → PSK fallback"]
+    Deframe --> Decode["CommandCodec.DecodeRequest<br/>counter:4 · ciphertext:N · tag:8 → protobuf<br/>session key; command key only for KeyExchange"]
     Decode --> Dispatch["CommandDispatcher (EventQueue)<br/>CommandFactory.Create()"]
     Dispatch --> Execute["ICommand.Execute()<br/>→ CommandResponse"]
     Execute --> Encode["CommandCodec.EncodeResponse<br/>protobuf → counter:4 · ciphertext:N · tag:8"]
@@ -798,8 +798,9 @@ message CmdResponse {
 ### Complete Wire Encoding
 
 ```
-Plaintext:   Frame( protobuf_bytes )
-Encrypted:   Frame( [counter:4 LE][AES-CCM(protobuf_bytes)][tag:8] )
+Plaintext:     Frame v1( protobuf_bytes )
+Encrypted:     Frame v2( [counter:4 LE][AES-CCM(protobuf_bytes)][tag:8] )
+Key exchange:  Frame v2, flag 0x02( [salt:16][counter:4 = 0][AES-CCM(protobuf_bytes)][tag:8] )
 ```
 
 ---
@@ -832,50 +833,49 @@ Offset  Hex                          Description
 
 ### Sample 2: Encrypted Ping Request
 
-Same Ping request, but with AES-256-CCM encryption enabled.
+Same Ping request in a session, as in `Tests/vectors/command_v2.txt`.
 
-**Inner protobuf** (4 bytes): `08 00 10 01`
+**Inner protobuf** (2 bytes, the zero cluster is omitted): `10 01`
 
-**Encrypted payload** (16 bytes = 4 counter + 4 ciphertext + 8 tag):
+**Encrypted payload** (14 bytes = 4 counter + 2 ciphertext + 8 tag):
 ```
-01 00 00 00        <- TX counter = 1 (LE uint32)
-xx xx xx xx        <- AES-256-CCM ciphertext (4 bytes, same length as plaintext)
-xx xx xx xx        <- Authentication tag (8 bytes)
-xx xx xx xx
+00 00 00 00              <- TX counter = 0 (LE uint32), the first message of the session
+fe a1                    <- AES-256-CCM ciphertext (same length as plaintext)
+eb de 71 a3 d0 c5 9a d2  <- Authentication tag (8 bytes)
 ```
 
-**Framed wire** (25 bytes):
+**Framed wire** (23 bytes):
 ```
 Offset  Hex                                            Description
 ------  ---------------------------------------------  -----------
  0-1    AC DA                                          Magic
- 2      01                                             Version 1
+ 2      02                                             Version 2
  3      01                                             Flags (FIN=1)
  4      00                                             Stream ID (0 = one-shot)
- 5-6    10 00                                          Length = 16 (LE)
- 7-10   01 00 00 00                                    Counter (LE)
- 11-14  xx xx xx xx                                    Ciphertext
- 15-22  xx xx xx xx xx xx xx xx                        Auth tag (8B)
- 23-24  xx xx                                          CRC-16 (LE)
+ 5-6    0E 00                                          Length = 14 (LE)
+ 7-10   00 00 00 00                                    Counter (LE)
+ 11-12  FE A1                                          Ciphertext
+ 13-20  EB DE 71 A3 D0 C5 9A D2                        Auth tag (8B)
+ 21-22  E2 7F                                          CRC-16 (LE)
 ```
 
-### Sample 3: Security::KeyExchange Request (Encrypted with PSK)
+### Sample 3: Security::KeyExchange Request
 
-The KeyExchange request carries a 64-byte P-256 public key, encrypted with PSK.
+The KeyExchange request carries a 64-byte P-256 public key, encrypted with a key that is derived from the command key and the salt in the message.
 
-**Inner protobuf** (~69 bytes):
+**Inner protobuf** (70 bytes):
 ```
 08 04              <- cluster = 0x04 (Security)
 10 01              <- command = 0x01 (KeyExchange)
 1A 40 ...          <- payload = 64 bytes (client public key: X||Y)
 ```
 
-**Encrypted payload** (~81 bytes = 4 counter + ~69 ciphertext + 8 tag)
+**Encrypted payload** (98 bytes = 16 salt + 4 counter + 70 ciphertext + 8 tag)
 
-**Framed wire** (~90 bytes):
+**Framed wire** (107 bytes; the response is 139 bytes, so BLE needs an ATT MTU of at least 142):
 ```
-AC DA 01 01 00 51 00  Magic + Version + Flags(FIN) + SID(0) + Length=81 (LE)
-[encrypted_payload: 81 bytes]
+AC DA 02 03 00 62 00  Magic + Version 2 + Flags(FIN, key exchange) + SID(0) + Length=98 (LE)
+[encrypted_payload: 98 bytes]
 xx xx                 CRC-16 (LE)
 ```
 
@@ -886,9 +886,9 @@ flowchart TB
     subgraph RX["RECEIVE (Decode)"]
         direction TB
         R1["Raw bytes from BLE/MQTT"]
-        R1 --> R2["FrameCodec::Deframe()<br/>Check magic 0xAC 0xDA · version 0x01<br/>Read flags + stream ID + length<br/>Verify CRC-16"]
+        R1 --> R2["FrameCodec::Deframe()<br/>Check magic 0xAC 0xDA · version<br/>Read flags + stream ID + length<br/>Verify CRC-16"]
         R2 --> R3["payload pointer + length + flags + streamId"]
-        R3 --> R4["CommandCodec::DecodeRequest()<br/>Encrypted: session key → PSK fallback<br/>Strip counter:4, decrypt, verify tag:8<br/>Decode protobuf"]
+        R3 --> R4["CommandCodec::DecodeRequest()<br/>Encrypted: session key, or salted key for KeyExchange<br/>Strip counter:4, decrypt, verify tag:8<br/>Decode protobuf"]
         R4 --> R5["CommandRequest struct"]
     end
 
@@ -896,7 +896,7 @@ flowchart TB
         direction TB
         S1["CommandResponse struct"]
         S1 --> S2["CommandCodec::EncodeResponse()<br/>Encode protobuf<br/>If encrypted: AES-256-CCM<br/>→ counter:4 · ciphertext:N · tag:8"]
-        S2 --> S3["FrameCodec::Frame()<br/>Header: 0xAC 0xDA · 0x01 · flags · SID · length<br/>Copy payload · Append CRC-16"]
+        S2 --> S3["FrameCodec::Frame()<br/>Header: 0xAC 0xDA · version · flags · SID · length<br/>Copy payload · Append CRC-16"]
         S3 --> S4["Send framed bytes via BLE/MQTT"]
     end
 ```
@@ -907,7 +907,7 @@ flowchart TB
 
 ### Encryption (AES-256-CCM)
 
-Optional, enabled via `CMD_ENCRYPTION_ENABLED=y` in Kconfig.
+`CMD_ENCRYPTION_ENABLED`: `y` in `sdkconfig.defaults` (the Kconfig default is `n`).
 
 | Parameter | Value |
 |-----------|-------|
@@ -915,8 +915,9 @@ Optional, enabled via `CMD_ENCRYPTION_ENABLED=y` in Kconfig.
 | Key size | 256-bit (32 bytes) |
 | Auth tag | 8 bytes |
 | Nonce | 13 bytes (9-byte SHA-256 derived prefix + 4-byte LE counter) |
-| Wire overhead | 12 bytes (4B counter + 8B tag) |
-| PSK config | `CMD_ENCRYPTION_PSK` (64 hex chars) |
+| Keys | One per direction and session; one per key exchange message. Never two messages with the same key and nonce |
+| Wire overhead | 12 bytes (4B counter + 8B tag); key exchange 28 bytes (+ 16B salt) |
+| Command key | `CMD_ENCRYPTION_PSK` (64 hex chars) until registration, then the per-device key. The Kconfig default is a public placeholder: set your own before you ship. The build warns while the placeholder is set |
 
 ### ECDH P-256 Key Exchange
 
@@ -927,20 +928,21 @@ sequenceDiagram
     participant Client
     participant Server as Server (ESP32)
 
-    Client->>Server: PSK-encrypted KeyExchange request
+    Client->>Server: KeyExchange request under HKDF(PSK, random salt, "ARCANA-HANDSHAKE-V2-C2D")
     Note right of Client: payload = [client_pub_x:32][y:32]
 
     Note over Server: Generate server keypair (P-256)
     Note over Server: ECDH → shared_secret (32 bytes)
-    Note over Server: session_key = HKDF-SHA256(ikm=shared_secret, salt=PSK, info="ARCANA-SESSION")[0:32]
+    Note over Server: key C2D = HKDF-SHA256(ikm=shared_secret, salt=PSK, info="ARCANA-SESSION-V2-C2D")
+    Note over Server: key D2C = HKDF-SHA256(ikm=shared_secret, salt=PSK, info="ARCANA-SESSION-V2-D2C")
     Note over Server: auth_tag = HMAC-SHA256(PSK, server_pub || client_pub)
 
-    Server->>Client: PSK-encrypted KeyExchange response
+    Note over Server: Install session
+    Server->>Client: KeyExchange response under HKDF(PSK, new random salt, "ARCANA-HANDSHAKE-V2-D2C")
     Note left of Server: payload = [server_pub:64][auth_tag:32]
-    Note over Server: Install session key
 
-    Client->>Server: Session-key encrypted commands
-    Server->>Client: Session-key encrypted responses
+    Client->>Server: Commands under key C2D
+    Server->>Client: Responses under key D2C
 ```
 
 ### Session Management
@@ -948,10 +950,13 @@ sequenceDiagram
 | Property | Value |
 |----------|-------|
 | Max concurrent sessions | 4 (3 BLE + 1 MQTT) |
-| Session key derivation | HKDF-SHA256 (manual impl, MBEDTLS_HKDF_C not available) |
+| Session key derivation | HKDF-SHA256, one key per direction (manual impl, MBEDTLS_HKDF_C not available) |
 | Auth tag | HMAC-SHA256(PSK, server_pub \|\| client_pub) -- 32 bytes |
-| Decrypt fallback | Session key first, then PSK (allows pre-KeyExchange commands) |
-| KeyExchange response | Always PSK-encrypted (session installed after send) |
+| Without a session | Only KeyExchange is accepted. Any other command is dropped without an answer |
+| KeyExchange response | Own salted key. If no session could be installed it carries status `Error` |
+| KeyExchange replay | The last 8 salts are refused. An older recording, or one from before a reboot, starts a key exchange that only the holder of the client's private key can finish |
+| New KeyExchange over MQTT | MQTT does not report that a client has gone, so a new one is allowed. The old session ends when the first command under the new key arrives |
+| Client of another version | Gets a plaintext notice (stream ID `0xFF`) with the version this device speaks |
 | BLE disconnect | Session automatically removed via ConnectionEvents subscription |
 | Thread safety | FreeRTOS mutex protects session table across BLE/MQTT tasks |
 
@@ -960,8 +965,26 @@ sequenceDiagram
 | Mode | Encryption Auth | Frame CRC-16 | Protection Level |
 |------|----------------|--------------|------------------|
 | Plaintext | None | Yes | Corruption detection |
-| PSK Encrypted | AES-CCM tag (8B) | Yes | Tampering + corruption |
+| Key exchange | AES-CCM tag (8B) | Yes | Tampering + corruption |
 | Session Encrypted | AES-CCM tag (8B) | Yes | Tampering + corruption + PFS |
+
+### Updating from Command Protocol Version 1
+
+Version 2 uses a separate key per direction and executes commands only inside a session.
+Firmware up to 1.7.1 speaks version 1, so **firmware and clients must be updated together**. There is no switch that allows version 1.
+
+| Device | Client | Result |
+|--------|--------|--------|
+| Version 2 | Version 2 | Works |
+| Version 2 | Version 1 | Nothing is executed. The device logs the version and answers with the version notice; the old tools print a deframe error |
+| Version 1 | Version 2 | The device drops the frame and does not answer; the tools say to check the firmware version |
+
+Update these together: the firmware, `tools/arcana_cmd_proto.py`, `ble_crypto_test.py`,
+`mqtt_crypto_test.py`, `mqtt_monitor.py`, and any client of your own. The command key (PSK or
+per-device key), registration, the plaintext protocol and the GATT and MQTT names stay as they
+are, and devices do not have to register again. A client of your own can check itself against
+the known answers in `Tests/vectors/command_v2.txt`, which the firmware tests and the Python
+tools use too.
 
 ---
 
@@ -1197,8 +1220,8 @@ idf.py menuconfig
 | | Boot benchmark | OFF |
 | **BLE Service** | Device Name | `ARCANA-ESP32S3` |
 | | Max Connections | 3 |
-| **Command Service** | Encryption (AES-256-CCM) | OFF |
-| | PSK (64 hex chars) | `0011...EEFF` |
+| **Command Service** | Encryption (AES-256-CCM) | ON (`sdkconfig.defaults`) |
+| | PSK (64 hex chars) | `0011...EEFF` (public placeholder, replace it) |
 | **MQTT Service** | Cmd Topic | `arcana/cmd` |
 | | Rsp Topic | `arcana/rsp` |
 | **MQTT Configuration** | Broker URL | (via `sdkconfig.credentials`) |
@@ -1382,9 +1405,9 @@ case Cluster::Sensor:
 4. **BLE Command**: Write framed binary to 0xFF10, receive framed response on 0xFF11
 5. **MQTT Command**: Publish framed binary to `arcana/cmd`, subscribe to `arcana/rsp`
 6. **Frame Validation**: Send garbage bytes (wrong magic / bad CRC), verify `FrameCodec::Deframe` rejects
-7. **Encryption**: Enable `CMD_ENCRYPTION_ENABLED`, verify PSK-encrypted round-trip
+7. **Encryption**: Send a command without a KeyExchange, verify that it is not executed
 8. **Key Exchange**: Send KeyExchange (Security/0x01) with client P-256 public key, verify session-encrypted subsequent commands
-9. **Session Cleanup**: Disconnect BLE, verify session removed, next command falls back to PSK
+9. **Session Cleanup**: Disconnect BLE, verify session removed, the next command needs a new KeyExchange
 
 ### RAM budget and safe flashing
 

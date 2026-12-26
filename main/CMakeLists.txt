@@ -61,6 +61,7 @@ idf_component_register(
         "share/command/codec/arcana_cmd.pb.c"
         "share/command/security/CryptoEngine.cpp"
         "share/command/security/KeyExchangeManager.cpp"
+        "share/command/security/HandshakeCipher.cpp"
 
         # demo:end
         # driver/
@@ -134,6 +135,13 @@ idf_component_register(
 )
 
 target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_17)
+
+# The Kconfig default PSK is public. Devices use it until they are registered.
+if(CONFIG_CMD_ENCRYPTION_PSK STREQUAL
+        "00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF")
+    message(WARNING "CONFIG_CMD_ENCRYPTION_PSK is the public placeholder from Kconfig. "
+                    "Set your own 64 hex digits in sdkconfig.credentials before you ship this firmware.")
+endif()
 
 # protocol_examples_common include path (was in WifiService component)
 target_include_directories(${COMPONENT_LIB} PRIVATE

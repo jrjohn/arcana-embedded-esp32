@@ -258,7 +258,7 @@ TEST_F(KexFailInject, InstallPendingSessionFailsWhenSessionInitFails) {
     EXPECT_FALSE(kex.InstallPendingSession(CommandSource::BLE, 32));
 
     // After the failure, the pending session should be cleared.
-    EXPECT_EQ(kex.GetSession(CommandSource::BLE, 32), nullptr);
+    EXPECT_FALSE(kex.HasSession(CommandSource::BLE, 32));
 }
 
 // L30: KeyExchangeManager::Init returns ESP_ERR_NO_MEM when mutex
@@ -274,34 +274,33 @@ TEST_F(KexFailInject, InitReturnsNoMemOnMutexFailure) {
 
 // ── CommandCodec encryption-mode fault injection ──────────────────────────
 
-// L32: CryptoEngine::Init failure inside CommandCodec::Init must return
-// the underlying error rather than ESP_OK.
-TEST_F(KexFailInject, CommandCodecInitFailsWhenCryptoEngineInitFails) {
-    g_fail_ccm_setkey = 1;
-    Arcana::Command::CommandCodec codec;
-    EXPECT_NE(codec.Init(), ESP_OK);
+// The codec no longer keeps an engine for the command key: each key exchange message has its
+// own key and engine. So a failing engine shows at the message, not in Init().
+static Arcana::Command::CommandResponse refusedKeyExchange() {
+    Arcana::Command::CommandResponse rsp{};
+    rsp.ClusterId = Arcana::Command::Cluster::Security;
+    rsp.Command = Arcana::Command::SecurityCmd::KeyExchange;
+    rsp.Status = Arcana::Command::kStatusError;
+    return rsp;
 }
 
-// L169: EncodeResponse fails when the PSK fallback Encrypt fails.
-// With no KeyExchangeManager wired in, the codec falls through to
-// mCrypto.Encrypt which calls ccm_encrypt_and_tag. Force that to fail.
-TEST_F(KexFailInject, CommandCodecEncodeResponseFailsWhenEncryptFails) {
+TEST_F(KexFailInject, KeyExchangeResponseFailsWhenEngineInitFails) {
     Arcana::Command::CommandCodec codec;
     ASSERT_EQ(codec.Init(), ESP_OK);
-
-    g_fail_ccm_encrypt_and_tag = 1;
-
-    Arcana::Command::CommandResponse rsp{};
-    rsp.ClusterId = Arcana::Command::Cluster::System;
-    rsp.Command = Arcana::Command::SystemCmd::Ping;
-    rsp.Status = Arcana::Command::kStatusOk;
-    rsp.PayloadLen = 0;
-    rsp.StreamId = 0;
-    rsp.Fin = true;
-
     uint8_t buf[512];
     size_t outLen = 0;
-    EXPECT_FALSE(codec.EncodeResponse(rsp, buf, sizeof(buf), outLen));
+    EXPECT_TRUE(codec.EncodeResponse(refusedKeyExchange(), buf, sizeof(buf), outLen));
+    g_fail_ccm_setkey = 1;
+    EXPECT_FALSE(codec.EncodeResponse(refusedKeyExchange(), buf, sizeof(buf), outLen));
+}
+
+TEST_F(KexFailInject, KeyExchangeResponseFailsWhenEncryptFails) {
+    Arcana::Command::CommandCodec codec;
+    ASSERT_EQ(codec.Init(), ESP_OK);
+    g_fail_ccm_encrypt_and_tag = 1;
+    uint8_t buf[512];
+    size_t outLen = 0;
+    EXPECT_FALSE(codec.EncodeResponse(refusedKeyExchange(), buf, sizeof(buf), outLen));
 }
 
 // L76: CryptoEngine::Encrypt refuses to encrypt when mTxCounter has

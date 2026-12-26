@@ -24,7 +24,8 @@ public:
     }
 
     static constexpr uint8_t  kMagic[2] = {0xAC, 0xDA};
-    static constexpr uint8_t  kVersion  = 0x01;
+    static constexpr uint8_t  kVersion  = 0x01;        // registration, plaintext commands
+    static constexpr uint8_t  kVersionEncrypted = 0x02; // encrypted commands: separate key per direction
     static constexpr size_t   kHeaderLen = 7;   // magic(2) + ver(1) + flags(1) + sid(1) + len(2)
     static constexpr size_t   kCrcLen    = 2;
     static constexpr size_t   kOverhead  = kHeaderLen + kCrcLen; // 9
@@ -32,6 +33,7 @@ public:
 
     // Flags
     static constexpr uint8_t  kFlagFin  = 0x01; // Bit 0: last frame in stream
+    static constexpr uint8_t  kFlagHandshake = 0x02; // Bit 1: key exchange (version 2 only)
 
     // Stream ID ranges
     static constexpr uint8_t  kSidNone       = 0x00; // One-shot (no stream)
@@ -39,12 +41,13 @@ public:
     static constexpr uint8_t  kSidClientMax  = 0x7F; // Client-initiated range end
     static constexpr uint8_t  kSidServerMin  = 0x80; // Server-initiated range start
     static constexpr uint8_t  kSidServerMax  = 0xFE; // Server-initiated range end
-    static constexpr uint8_t  kSidReserved   = 0xFF; // Reserved
+    static constexpr uint8_t  kSidReserved   = 0xFF; // Version notice: "this device speaks version <payload[0]>"
 
     // Frame: payload -> [magic:2][ver:1][flags:1][sid:1][len:2 LE][payload:N][crc:2 LE]
     static bool Frame(const uint8_t* payload, size_t payloadLen,
                       uint8_t* out, size_t outBufSize, size_t& outLen,
-                      uint8_t flags = kFlagFin, uint8_t streamId = kSidNone) {
+                      uint8_t flags = kFlagFin, uint8_t streamId = kSidNone,
+                      uint8_t version = kVersion) {
         const size_t totalLen = kHeaderLen + payloadLen + kCrcLen;
         if (totalLen > outBufSize) {
             ESP_LOGW(kTag, "Frame buffer too small: need %zu, have %zu", totalLen, outBufSize);
@@ -54,7 +57,7 @@ public:
         // Header
         out[0] = kMagic[0];
         out[1] = kMagic[1];
-        out[2] = kVersion;
+        out[2] = version;
         out[3] = flags;
         out[4] = streamId;
         out[5] = static_cast<uint8_t>(payloadLen & 0xFF);
@@ -76,7 +79,8 @@ public:
     // Deframe: [magic:2][ver:1][flags:1][sid:1][len:2 LE][payload:N][crc:2 LE] -> payload ptr + len
     static bool Deframe(const uint8_t* frame, size_t frameLen,
                         const uint8_t*& payload, size_t& payloadLen,
-                        uint8_t& flags, uint8_t& streamId) {
+                        uint8_t& flags, uint8_t& streamId,
+                        uint8_t expectedVersion = kVersion) {
         if (frameLen < kOverhead) {
             ESP_LOGW(kTag, "Frame too short: %zu bytes", frameLen);
             return false;
@@ -90,8 +94,8 @@ public:
 
         // Check version
         uint8_t version = frame[2];
-        if (version != kVersion) {
-            ESP_LOGW(kTag, "Unsupported version: %u", version);
+        if (version != expectedVersion) {
+            ESP_LOGW(kTag, "Unsupported version: %u (expected %u)", version, expectedVersion);
             return false;
         }
 

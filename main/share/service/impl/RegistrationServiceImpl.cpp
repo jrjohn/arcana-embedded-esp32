@@ -312,7 +312,10 @@ bool RegistrationServiceImpl::httpRegister() {
     // field 1: device_id (string)
     pbWriteField(p, 1, 2, mDeviceId, strlen(mDeviceId));
     // field 2: public_key (bytes, 64)
-    pbWriteField(p, 2, 2, mDeviceKey, 64);  // pad to 64 (first 32 = key, rest = 0)
+    uint8_t pubField[64] = {};                      // first 32 = key, rest = 0
+    static_assert(sizeof(mDeviceKey) == 32);
+    memcpy(pubField, mDeviceKey, sizeof(mDeviceKey));
+    pbWriteField(p, 2, 2, pubField, sizeof(pubField));
     // field 3: firmware_ver (varint)
     uint32_t fwVer = 0x0100;
     pbWriteField(p, 3, 0, &fwVer, 0);

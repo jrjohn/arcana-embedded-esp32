@@ -491,7 +491,7 @@ menu "Command Service Configuration"
 
     config CMD_ENCRYPTION_ENABLED
         bool "Enable command encryption (AES-256-CCM)"
-        default n
+        default y
         help
             Enable AES-256-CCM encryption for command protocol.
             Both BLE and MQTT channels use the same encryption.
@@ -501,7 +501,8 @@ menu "Command Service Configuration"
         default "00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF"
         depends on CMD_ENCRYPTION_ENABLED
         help
-            256-bit AES key as hex string (64 characters).
+            256-bit AES key as hex string (64 characters). The default is a public
+            placeholder: set your own before you ship. The build warns while it is set.
 
 endmenu
 

@@ -223,9 +223,17 @@ extern "C" uint32_t esp_random(void) {
     return static_cast<uint32_t>(rand());
 }
 
+// Tests that need known "random" bytes put them here; they are used up first.
+std::vector<uint8_t> g_test_random;
+
 extern "C" void esp_fill_random(void* buf, size_t len) {
     auto* p = static_cast<uint8_t*>(buf);
     for (size_t i = 0; i < len; ++i) {
+        if (!g_test_random.empty()) {
+            p[i] = g_test_random.front();
+            g_test_random.erase(g_test_random.begin());
+            continue;
+        }
         p[i] = static_cast<uint8_t>(rand() & 0xFF);
     }
 }
