@@ -917,7 +917,7 @@ flowchart TB
 | Nonce | 13 bytes (9-byte SHA-256 derived prefix + 4-byte LE counter) |
 | Keys | One per direction and session; one per key exchange message. Never two messages with the same key and nonce |
 | Wire overhead | 12 bytes (4B counter + 8B tag); key exchange 28 bytes (+ 16B salt) |
-| Command key | `CMD_ENCRYPTION_PSK` (64 hex chars) until registration, then the per-device key. The Kconfig default is a public placeholder: set your own before you ship |
+| Command key | `CMD_ENCRYPTION_PSK` (64 hex chars) until registration, then the per-device key. The Kconfig default is a public placeholder: set your own before you ship. The build warns while the placeholder is set |
 
 ### ECDH P-256 Key Exchange
 
@@ -970,9 +970,8 @@ sequenceDiagram
 
 ### Updating from Command Protocol Version 1
 
-Firmware up to 1.7.1 used one key for both directions and accepted commands under the
-command key itself. Version 2 changes both, so **firmware and clients must be updated
-together**. There is no switch that allows version 1.
+Version 2 uses a separate key per direction and executes commands only inside a session.
+Firmware up to 1.7.1 speaks version 1, so **firmware and clients must be updated together**. There is no switch that allows version 1.
 
 | Device | Client | Result |
 |--------|--------|--------|
