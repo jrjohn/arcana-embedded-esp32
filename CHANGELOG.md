@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.0.0](https://github.com/jrjohn/arcana-embedded-esp32/compare/v1.7.1...v2.0.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* **command:** protocol version 2 with separate keys per direction ([#73](https://github.com/jrjohn/arcana-embedded-esp32/issues/73))
+
+### Bug Fixes
+
+* **command:** protocol version 2 with separate keys per direction ([#73](https://github.com/jrjohn/arcana-embedded-esp32/issues/73)) ([50de967](https://github.com/jrjohn/arcana-embedded-esp32/commit/50de9678df32141870c22e1f458684ee080741ea))
+
 ## [1.7.1](https://github.com/jrjohn/arcana-embedded-esp32/compare/v1.7.0...v1.7.1) (2026-12-25)
 
 
