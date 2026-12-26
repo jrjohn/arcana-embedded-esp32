@@ -77,7 +77,7 @@ bool KeyExchangeManager::PerformKeyExchange(CommandSource /*source*/, uint16_t /
 
 bool KeyExchangeManager::InstallPendingSession(CommandSource, uint16_t) { return false; }
 void KeyExchangeManager::RemoveSession(CommandSource, uint16_t) {}
-CryptoEngine* KeyExchangeManager::GetSession(CommandSource, uint16_t) { return nullptr; }
+bool KeyExchangeManager::HasSession(CommandSource, uint16_t) { return false; }
 
 bool KeyExchangeManager::DecryptWithSession(CommandSource, uint16_t,
                                               const uint8_t*, size_t,

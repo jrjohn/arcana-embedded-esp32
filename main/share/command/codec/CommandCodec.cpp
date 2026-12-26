@@ -13,8 +13,17 @@ namespace Arcana {
 namespace Command {
 
 // Compile-time: ensure FrameCodec payload limit accommodates max encrypted response
+static_assert(CommandCodec::kVersionNoticeLen == FrameCodec::kOverhead + 1);
 static_assert(FrameCodec::kMaxPayloadLen >= arcana_CmdResponse_size + CryptoEngine::kOverhead,
               "kMaxPayloadLen must accommodate max encrypted response");
+
+static bool IsKeyExchange(const CommandResponse& rsp) {
+    return rsp.ClusterId == Cluster::Security && rsp.Command == SecurityCmd::KeyExchange;
+}
+
+uint8_t CommandCodec::WireVersion() const {
+    return mEncryptionEnabled ? FrameCodec::kVersionEncrypted : FrameCodec::kVersion;
+}
 
 esp_err_t CommandCodec::Init() {
 #ifdef CONFIG_CMD_ENCRYPTION_ENABLED
@@ -32,10 +41,7 @@ esp_err_t CommandCodec::Init() {
     }
     // LCOV_EXCL_STOP
 
-    esp_err_t err = mCrypto.Init(key);
-    if (err != ESP_OK) {
-        return err;
-    }
+    mHandshake.SetKey(key);
 
     mCryptoMutex = xSemaphoreCreateMutex();
     if (!mCryptoMutex) {
@@ -54,20 +60,57 @@ esp_err_t CommandCodec::Init() {
 
 void CommandCodec::SetKey(const uint8_t key[CryptoEngine::kKeyLen]) {
     if (!mEncryptionEnabled) return;
-    // Re-key the PSK fallback engine (under the crypto lock — a command could be
-    // decrypting/encrypting concurrently on another task)...
+    // Under the crypto lock: a key exchange could be running on another task.
     if (mCryptoMutex) xSemaphoreTake(mCryptoMutex, portMAX_DELAY);
-    esp_err_t err = mCrypto.Init(key);
+    mHandshake.SetKey(key);
     if (mCryptoMutex) xSemaphoreGive(mCryptoMutex);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "SetKey: crypto re-init failed");
-        return;
-    }
-    // ...and the ECDH manager (auth tag + HKDF salt use the same key).
+    // The ECDH manager as well (auth tag + HKDF salt use the same key).
     if (mKeyExchangeMgr) {
         mKeyExchangeMgr->SetPsk(key);
     }
     ESP_LOGI(TAG, "Command key replaced with per-device key");
+}
+
+bool CommandCodec::DecryptRequest(CommandSource source, uint16_t connId, bool handshake,
+                                  const uint8_t* in, size_t inLen,
+                                  uint8_t* plain, size_t plainBufSize, size_t& plainLen) {
+    if (!handshake) {
+        return mKeyExchangeMgr && mKeyExchangeMgr->DecryptWithSession(
+            source, connId, in, inLen, plain, plainBufSize, plainLen);
+    }
+    if (mCryptoMutex) xSemaphoreTake(mCryptoMutex, portMAX_DELAY);
+    const bool ok = mHandshake.Decrypt(in, inLen, plain, plainBufSize, plainLen);
+    if (mCryptoMutex) xSemaphoreGive(mCryptoMutex);
+    return ok;
+}
+
+bool CommandCodec::EncryptResponse(const CommandResponse& rsp, const uint8_t* plain, size_t plainLen,
+                                   uint8_t* out, size_t outBufSize, size_t& outLen) {
+    if (!IsKeyExchange(rsp)) {
+        return mKeyExchangeMgr && mKeyExchangeMgr->EncryptWithSession(
+            rsp.Source, rsp.ConnectionId, plain, plainLen, out, outBufSize, outLen);
+    }
+    if (mCryptoMutex) xSemaphoreTake(mCryptoMutex, portMAX_DELAY);
+    const bool ok = mHandshake.Encrypt(plain, plainLen, out, outBufSize, outLen);
+    if (mCryptoMutex) xSemaphoreGive(mCryptoMutex);
+    return ok;
+}
+
+bool CommandCodec::EncodeVersionNotice(const uint8_t* data, size_t len,
+                                       uint8_t* buf, size_t bufSize, size_t& outLen) const {
+    if (len < FrameCodec::kOverhead || data[2] == WireVersion()) return false;
+    const uint8_t* payload = nullptr;
+    size_t payloadLen = 0;
+    uint8_t flags = 0;
+    uint8_t streamId = 0;
+    if (!FrameCodec::Deframe(data, len, payload, payloadLen, flags, streamId, data[2]) ||
+        streamId == FrameCodec::kSidReserved) {   // never answer a notice with a notice
+        return false;
+    }
+    const uint8_t mine = WireVersion();
+    ESP_LOGW(TAG, "Client speaks version %u, this device speaks version %u", data[2], mine);
+    return FrameCodec::Frame(&mine, 1, buf, bufSize, outLen, FrameCodec::kFlagFin,
+                             FrameCodec::kSidReserved, mine);
 }
 
 bool CommandCodec::DecodeRequest(CommandSource source, uint16_t connId,
@@ -78,9 +121,10 @@ bool CommandCodec::DecodeRequest(CommandSource source, uint16_t connId,
     size_t framePayloadLen = 0;
     uint8_t flags = 0;
     uint8_t streamId = 0;
-    if (!FrameCodec::Deframe(data, len, framePayload, framePayloadLen, flags, streamId)) {
+    if (!FrameCodec::Deframe(data, len, framePayload, framePayloadLen, flags, streamId, WireVersion())) {
         return false;
     }
+    const bool handshake = (flags & FrameCodec::kFlagHandshake) != 0;
 
     const uint8_t* pbData = framePayload;
     size_t pbLen = framePayloadLen;
@@ -89,27 +133,11 @@ bool CommandCodec::DecodeRequest(CommandSource source, uint16_t connId,
     // Decrypt if encryption is enabled
     if (mEncryptionEnabled) {
         size_t plainLen = 0;
-        bool decrypted = false;
-
-        // Try session key first (mutex-protected, no dangling pointer)
-        if (mKeyExchangeMgr) {
-            decrypted = mKeyExchangeMgr->DecryptWithSession(
-                source, connId, framePayload, framePayloadLen,
-                plainBuf, sizeof(plainBuf), plainLen);
+        if (!DecryptRequest(source, connId, handshake, framePayload, framePayloadLen,
+                            plainBuf, sizeof(plainBuf), plainLen)) {
+            ESP_LOGW(TAG, "Decryption failed (%s)", handshake ? "key exchange" : "session");
+            return false;
         }
-
-        // Fallback to PSK (mutex-guarded — shared mCtx, concurrent task)
-        if (!decrypted) {
-            if (mCryptoMutex) xSemaphoreTake(mCryptoMutex, portMAX_DELAY);
-            bool ok = mCrypto.Decrypt(framePayload, framePayloadLen,
-                                      plainBuf, sizeof(plainBuf), plainLen);
-            if (mCryptoMutex) xSemaphoreGive(mCryptoMutex);
-            if (!ok) {
-                ESP_LOGW(TAG, "Decryption failed (session + PSK)");
-                return false;
-            }
-        }
-
         pbData = plainBuf;
         pbLen = plainLen;
     }
@@ -129,6 +157,16 @@ bool CommandCodec::DecodeRequest(CommandSource source, uint16_t connId,
     }
     if (msg.command > 0xFF) {
         ESP_LOGW(TAG, "Command out of range: 0x%x", (unsigned)msg.command);
+        return false;
+    }
+
+    // One key for one purpose: the command key opens key exchanges only, a session carries
+    // everything else.
+    const bool isKeyExchange = msg.cluster == static_cast<uint32_t>(Cluster::Security) &&
+                               msg.command == SecurityCmd::KeyExchange;
+    if (mEncryptionEnabled && isKeyExchange != handshake) {
+        ESP_LOGW(TAG, "Command 0x%02x/0x%02x refused: needs %s", (unsigned)msg.cluster,
+                 (unsigned)msg.command, isKeyExchange ? "a key exchange frame" : "a session");
         return false;
     }
 
@@ -161,6 +199,16 @@ bool CommandCodec::DecodeRequest(CommandSource source, uint16_t connId,
 
 bool CommandCodec::EncodeResponse(const CommandResponse& rsp,
                                    uint8_t* buf, size_t bufSize, size_t& outLen) {
+    // Install the session before the response goes out. If that fails the client must not
+    // believe in a session, so it gets an error.
+    if (mEncryptionEnabled && IsKeyExchange(rsp) && rsp.Status == kStatusOk &&
+        !(mKeyExchangeMgr && mKeyExchangeMgr->InstallPendingSession(rsp.Source, rsp.ConnectionId))) {
+        CommandResponse failed = rsp;
+        failed.Status = kStatusError;
+        failed.PayloadLen = 0;
+        return EncodeResponse(failed, buf, bufSize, outLen);
+    }
+
     // Map CommandResponse to protobuf struct
     arcana_CmdResponse msg = arcana_CmdResponse_init_zero;
     msg.cluster = static_cast<uint32_t>(rsp.ClusterId);
@@ -192,34 +240,9 @@ bool CommandCodec::EncodeResponse(const CommandResponse& rsp,
 
     // Encrypt if enabled
     if (mEncryptionEnabled) {
-        bool isKeyExchangeOk = (rsp.ClusterId == Cluster::Security &&
-                                rsp.Command == SecurityCmd::KeyExchange &&
-                                rsp.Status == kStatusOk);
-
-        bool encrypted = false;
-
-        // KeyExchange response ALWAYS uses PSK (session not yet installed)
-        // Otherwise try session key first (mutex-protected, no dangling pointer)
-        if (!isKeyExchangeOk && mKeyExchangeMgr) {
-            encrypted = mKeyExchangeMgr->EncryptWithSession(
-                rsp.Source, rsp.ConnectionId,
-                pbBuf, pbLen, innerBuf, sizeof(innerBuf), innerLen);
-        }
-
-        // PSK fallback (mutex-guarded — shared mCtx, concurrent task)
-        if (!encrypted) {
-            if (mCryptoMutex) xSemaphoreTake(mCryptoMutex, portMAX_DELAY);
-            bool ok = mCrypto.Encrypt(pbBuf, pbLen, innerBuf, sizeof(innerBuf), innerLen);
-            if (mCryptoMutex) xSemaphoreGive(mCryptoMutex);
-            if (!ok) {
-                ESP_LOGW(TAG, "Encryption failed");
-                return false;
-            }
-        }
-
-        // After encrypting a successful KeyExchange response, install the session
-        if (isKeyExchangeOk && mKeyExchangeMgr) {
-            mKeyExchangeMgr->InstallPendingSession(rsp.Source, rsp.ConnectionId);
+        if (!EncryptResponse(rsp, pbBuf, pbLen, innerBuf, sizeof(innerBuf), innerLen)) {
+            ESP_LOGW(TAG, "Encryption failed, response dropped");
+            return false;
         }
     } else {
         memcpy(innerBuf, pbBuf, pbLen);
@@ -228,7 +251,9 @@ bool CommandCodec::EncodeResponse(const CommandResponse& rsp,
 
     // Frame: wrap inner payload with header + CRC
     uint8_t flags = rsp.Fin ? FrameCodec::kFlagFin : 0;
-    if (!FrameCodec::Frame(innerBuf, innerLen, buf, bufSize, outLen, flags, rsp.StreamId)) {
+    if (mEncryptionEnabled && IsKeyExchange(rsp)) flags |= FrameCodec::kFlagHandshake;
+    if (!FrameCodec::Frame(innerBuf, innerLen, buf, bufSize, outLen, flags,
+                           rsp.StreamId, WireVersion())) {
         return false;
     }
 

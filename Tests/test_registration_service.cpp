@@ -353,6 +353,25 @@ TEST_F(RegistrationServiceTest, RefreshTokenFailsWhenHttpFails) {
     EXPECT_FALSE(svc.refreshToken());
 }
 
+// ── What is posted ──────────────────────────────────────────────────────────
+
+TEST_F(RegistrationServiceTest, PublicKeyFieldIsTheKeyPaddedWithZeros) {
+    auto& svc = RegistrationServiceImpl::getInstance();
+    http_test_set_response(nullptr, 0, 500);
+    svc.doRegistration();
+    const uint8_t* data = http_test_get_last_post_data();
+    ASSERT_NE(data, nullptr);
+    const std::vector<uint8_t> post(data, data + http_test_get_last_post_len());
+
+    // 7 bytes frame header, field 1 (device id), then field 2 (public_key, 64 bytes)
+    const size_t at = 7 + 2 + strlen(svc.deviceId());
+    ASSERT_GT(post.size(), at + 2 + 64);
+    EXPECT_EQ(post[at], 0x12);
+    EXPECT_EQ(post[at + 1], 64);
+    const std::vector<uint8_t> tail(post.begin() + at + 2 + 32, post.begin() + at + 2 + 64);
+    EXPECT_EQ(tail, std::vector<uint8_t>(32, 0)) << "bytes that follow the 32-byte key in memory";
+}
+
 // ── httpRegister via parseResponse path ─────────────────────────────────────
 
 TEST_F(RegistrationServiceTest, HttpRegisterParsesValidResponse) {

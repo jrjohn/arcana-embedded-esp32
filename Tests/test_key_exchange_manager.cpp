@@ -132,8 +132,8 @@ TEST(KeyExchangeManagerTest, InstallPendingSessionAfterKeyExchange) {
     ASSERT_TRUE(kex.PerformKeyExchange(CommandSource::BLE, 7, clientPub, serverPub, authTag));
     EXPECT_TRUE(kex.InstallPendingSession(CommandSource::BLE, 7));
 
-    // After install, GetSession should find an active session
-    EXPECT_NE(kex.GetSession(CommandSource::BLE, 7), nullptr);
+    // After install, HasSession should report an active session
+    EXPECT_TRUE(kex.HasSession(CommandSource::BLE, 7));
 }
 
 TEST(KeyExchangeManagerTest, InstallPendingForUnknownConnFails) {
@@ -158,14 +158,14 @@ TEST(KeyExchangeManagerTest, InstallPendingForMismatchedConnFails) {
     EXPECT_FALSE(kex.InstallPendingSession(CommandSource::BLE, 2));
 }
 
-// ── GetSession ──────────────────────────────────────────────────────────────
+// ── HasSession ──────────────────────────────────────────────────────────────
 
-TEST(KeyExchangeManagerTest, GetSessionReturnsNullIfNoSession) {
+TEST(KeyExchangeManagerTest, HasSessionIsFalseWithoutSession) {
     KeyExchangeManager kex;
     uint8_t psk[CryptoEngine::kKeyLen];
     makePsk(psk);
     ASSERT_EQ(kex.Init(psk), ESP_OK);
-    EXPECT_EQ(kex.GetSession(CommandSource::BLE, 0), nullptr);
+    EXPECT_FALSE(kex.HasSession(CommandSource::BLE, 0));
 }
 
 TEST(KeyExchangeManagerTest, DecryptWithoutSessionReturnsFalse) {
@@ -195,9 +195,12 @@ TEST(KeyExchangeManagerTest, EncryptWithoutSessionReturnsFalse) {
                                           out, sizeof(out), outLen));
 }
 
-// ── Encrypt/Decrypt round-trip after session install ───────────────────────
+// ── The two directions of a session ────────────────────────────────────────
+// Until frame version 2 this test decrypted the device's own output with the device's own
+// session. That worked only because both directions shared one key; now it must fail. The
+// round trip with a real client is in test_command_session.cpp.
 
-TEST(KeyExchangeManagerTest, EncryptDecryptRoundTripAfterInstall) {
+TEST(KeyExchangeManagerTest, DeviceCannotOpenItsOwnOutput) {
     KeyExchangeManager kex;
     uint8_t psk[CryptoEngine::kKeyLen];
     makePsk(psk);
@@ -209,21 +212,17 @@ TEST(KeyExchangeManagerTest, EncryptDecryptRoundTripAfterInstall) {
     ASSERT_TRUE(kex.PerformKeyExchange(CommandSource::MQTT, 0, clientPub, serverPub, authTag));
     ASSERT_TRUE(kex.InstallPendingSession(CommandSource::MQTT, 0));
 
-    const char* plaintext = "secret payload";
-    size_t plainLen = strlen(plaintext);
+    const uint8_t plain[14] = {'s', 'e', 'c', 'r', 'e', 't'};
     uint8_t cipher[128];
     size_t cipherLen = 0;
-    ASSERT_TRUE(kex.EncryptWithSession(CommandSource::MQTT, 0,
-                                         reinterpret_cast<const uint8_t*>(plaintext),
-                                         plainLen, cipher, sizeof(cipher), cipherLen));
-    EXPECT_GT(cipherLen, plainLen);  // includes nonce + tag
+    ASSERT_TRUE(kex.EncryptWithSession(CommandSource::MQTT, 0, plain, sizeof(plain),
+                                         cipher, sizeof(cipher), cipherLen));
+    EXPECT_EQ(cipherLen, sizeof(plain) + CryptoEngine::kOverhead);
 
     uint8_t decoded[128];
     size_t decodedLen = 0;
-    ASSERT_TRUE(kex.DecryptWithSession(CommandSource::MQTT, 0,
-                                         cipher, cipherLen, decoded, sizeof(decoded), decodedLen));
-    EXPECT_EQ(decodedLen, plainLen);
-    EXPECT_EQ(memcmp(decoded, plaintext, plainLen), 0);
+    EXPECT_FALSE(kex.DecryptWithSession(CommandSource::MQTT, 0,
+                                          cipher, cipherLen, decoded, sizeof(decoded), decodedLen));
 }
 
 // ── RemoveSession ───────────────────────────────────────────────────────────
@@ -239,10 +238,10 @@ TEST(KeyExchangeManagerTest, RemoveSessionFreesSlot) {
     uint8_t serverPub[64], authTag[32];
     ASSERT_TRUE(kex.PerformKeyExchange(CommandSource::BLE, 3, clientPub, serverPub, authTag));
     ASSERT_TRUE(kex.InstallPendingSession(CommandSource::BLE, 3));
-    ASSERT_NE(kex.GetSession(CommandSource::BLE, 3), nullptr);
+    ASSERT_TRUE(kex.HasSession(CommandSource::BLE, 3));
 
     kex.RemoveSession(CommandSource::BLE, 3);
-    EXPECT_EQ(kex.GetSession(CommandSource::BLE, 3), nullptr);
+    EXPECT_FALSE(kex.HasSession(CommandSource::BLE, 3));
 }
 
 TEST(KeyExchangeManagerTest, RemoveNonexistentSessionIsSafe) {
@@ -314,7 +313,7 @@ TEST(KeyExchangeManagerTest, PerformKeyExchangeWhenActiveSessionExistsRejected) 
     // Establish active session for (BLE, 70)
     ASSERT_TRUE(kex.PerformKeyExchange(CommandSource::BLE, 70, clientPub, serverPub, authTag));
     ASSERT_TRUE(kex.InstallPendingSession(CommandSource::BLE, 70));
-    ASSERT_NE(kex.GetSession(CommandSource::BLE, 70), nullptr);
+    ASSERT_TRUE(kex.HasSession(CommandSource::BLE, 70));
 
     // A second PerformKeyExchange for the SAME (source, connId) must be
     // rejected by the active-session check at L93-101.
@@ -340,16 +339,16 @@ TEST(KeyExchangeManagerTest, ReKeyAfterRemoveSessionReusesSlot) {
     ASSERT_TRUE(kex.PerformKeyExchange(CommandSource::BLE, 60,
                                          clientPub1, serverPub, authTag));
     ASSERT_TRUE(kex.InstallPendingSession(CommandSource::BLE, 60));
-    ASSERT_NE(kex.GetSession(CommandSource::BLE, 60), nullptr);
+    ASSERT_TRUE(kex.HasSession(CommandSource::BLE, 60));
 
     // Disconnect and re-key
     kex.RemoveSession(CommandSource::BLE, 60);
-    EXPECT_EQ(kex.GetSession(CommandSource::BLE, 60), nullptr);
+    EXPECT_FALSE(kex.HasSession(CommandSource::BLE, 60));
 
     ASSERT_TRUE(kex.PerformKeyExchange(CommandSource::BLE, 60,
                                          clientPub2, serverPub, authTag));
     ASSERT_TRUE(kex.InstallPendingSession(CommandSource::BLE, 60));
-    EXPECT_NE(kex.GetSession(CommandSource::BLE, 60), nullptr);
+    EXPECT_TRUE(kex.HasSession(CommandSource::BLE, 60));
 }
 
 // ── KeyExchangeCommand integration with real KeyExchangeManager ────────────
@@ -434,11 +433,11 @@ TEST(KeyExchangeManagerTest, BleAndMqttSessionsAreIndependent) {
                                          serverPub, authTag));
     ASSERT_TRUE(kex.InstallPendingSession(CommandSource::MQTT, 1));
 
-    EXPECT_NE(kex.GetSession(CommandSource::BLE, 1), nullptr);
-    EXPECT_NE(kex.GetSession(CommandSource::MQTT, 1), nullptr);
+    EXPECT_TRUE(kex.HasSession(CommandSource::BLE, 1));
+    EXPECT_TRUE(kex.HasSession(CommandSource::MQTT, 1));
 
     // Removing BLE should leave MQTT untouched
     kex.RemoveSession(CommandSource::BLE, 1);
-    EXPECT_EQ(kex.GetSession(CommandSource::BLE, 1), nullptr);
-    EXPECT_NE(kex.GetSession(CommandSource::MQTT, 1), nullptr);
+    EXPECT_FALSE(kex.HasSession(CommandSource::BLE, 1));
+    EXPECT_TRUE(kex.HasSession(CommandSource::MQTT, 1));
 }

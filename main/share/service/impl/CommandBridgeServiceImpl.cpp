@@ -61,6 +61,8 @@ esp_err_t CommandBridgeServiceImpl::init() {
                     Command::CommandService::Instance().HandleRequest(req);
                 } else {
                     ESP_LOGW(TAG, "Failed to parse BLE command");
+                    answerOtherVersion(Command::CommandSource::BLE, evt.first,
+                                       evt.second.data(), evt.second.size());
                 }
             }
         );
@@ -78,6 +80,7 @@ esp_err_t CommandBridgeServiceImpl::init() {
                     Command::CommandService::Instance().HandleRequest(req);
                 } else {
                     ESP_LOGW(TAG, "Failed to parse MQTT command");
+                    answerOtherVersion(Command::CommandSource::MQTT, 0, evt.Data, evt.Len);
                 }
             }
         );
@@ -102,33 +105,34 @@ esp_err_t CommandBridgeServiceImpl::init() {
                 size_t outLen = 0;
                 if (!mCodec.EncodeResponse(rsp, buf, sizeof(buf), outLen)) return;
 
-                switch (rsp.Source) {
-                case Command::CommandSource::BLE:
-                    if (input.BleServer) {
-                        input.BleServer->SendCommandResponse(
-                            rsp.ConnectionId, buf, static_cast<uint16_t>(outLen));
-                        ESP_LOGI(TAG, "BLE response: cluster=0x%02x cmd=0x%02x status=%d len=%zu",
-                                 static_cast<uint8_t>(rsp.ClusterId), rsp.Command, rsp.Status, outLen);
-                    }
-                    break;
-                case Command::CommandSource::MQTT:
-                    if (input.MqttTransport) {
-                        input.MqttTransport->publish(sRspTopic, buf, outLen, 1);
-                        ESP_LOGI(TAG, "MQTT response: cluster=0x%02x cmd=0x%02x len=%zu",
-                                 static_cast<uint8_t>(rsp.ClusterId), rsp.Command, outLen);
-                    }
-                    break;
-                default:
-                    ESP_LOGD(TAG, "Internal response: cluster=0x%02x cmd=0x%02x",
-                             static_cast<uint8_t>(rsp.ClusterId), rsp.Command);
-                    break;
-                }
+                send(rsp.Source, rsp.ConnectionId, buf, outLen);
+                ESP_LOGI(TAG, "Response: source=%d cluster=0x%02x cmd=0x%02x status=%d len=%zu",
+                         static_cast<int>(rsp.Source), static_cast<uint8_t>(rsp.ClusterId),
+                         rsp.Command, rsp.Status, outLen);
             }
         );
     }
 
     ESP_LOGI(TAG, "Initialized - BLE + MQTT bridges wired");
     return ESP_OK;
+}
+
+void CommandBridgeServiceImpl::send(Command::CommandSource source, uint16_t connId,
+                                    const uint8_t* frame, size_t len) {
+    if (source == Command::CommandSource::BLE && input.BleServer) {
+        input.BleServer->SendCommandResponse(connId, frame, static_cast<uint16_t>(len));
+    } else if (source == Command::CommandSource::MQTT && input.MqttTransport) {
+        input.MqttTransport->publish(sRspTopic, frame, len, 1);
+    }
+}
+
+void CommandBridgeServiceImpl::answerOtherVersion(Command::CommandSource source, uint16_t connId,
+                                                  const uint8_t* data, size_t len) {
+    uint8_t notice[Command::CommandCodec::kVersionNoticeLen];
+    size_t noticeLen = 0;
+    if (mCodec.EncodeVersionNotice(data, len, notice, sizeof(notice), noticeLen)) {
+        send(source, connId, notice, noticeLen);
+    }
 }
 
 esp_err_t CommandBridgeServiceImpl::start() {
