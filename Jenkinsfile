@@ -116,6 +116,8 @@ pipeline {
                     # file back to the Jenkins user on the way out, whether the build passed or not.
                     JUID=$(id -u); JGID=$(id -g)
                     trap 'PROJECT_PATH="$HOST_WS" docker compose -f docker-compose.ci.yml run --rm --no-deps --entrypoint chown esp32-build -R "$JUID:$JGID" /project || true' EXIT
+                    # sh skips the EXIT trap when Jenkins stops the step (abort, timeout): make TERM a normal exit
+                    trap 'exit 143' TERM INT HUP
                     PROJECT_PATH="$HOST_WS" docker compose -f docker-compose.ci.yml run --rm esp32-build
                 '''
             }
@@ -214,6 +216,7 @@ pipeline {
                     def sqRc = sh(returnStatus: true, script: """
                         SQ="arcana-safe-qube-\$(printf '%s' "\${BRANCH_NAME}-\${BUILD_NUMBER}" | tr -c 'A-Za-z0-9_.-' '-')"
                         trap 'docker rm -fv "\$SQ" >/dev/null 2>&1 || true' EXIT
+                        trap 'exit 143' TERM INT HUP
                         docker rm -fv "\$SQ" 2>/dev/null || true
                         # Pinned in tools/safe-qube.version; NO :latest fallback (an unpinned image would
                         # change the verdict without a commit here).
