@@ -41,7 +41,7 @@ designed it yet.
 |---|---|---|---|
 | Entry + DI | `main/App.cpp`, `main/share/AppContainer.*` | `app_main`, construction and wiring | everything (only place allowed to include `*Impl.hpp`) |
 | Board | `main/esp32/`, `main/esp32s3/` | pin maps, board-only drivers (`Board.cpp`, `BoardConfig.hpp`) | driver, core |
-| View | `main/share/view/` | `*View`, `*ViewModel` (MVVM Input/Output) | service **interfaces**, core |
+| View | `main/share/view/` | `*View`, `*ViewModel` (MVVM Input/Output/Effect) | service **interfaces**, core |
 | Service | `main/share/service/<X>Service.hpp` + `service/impl/<X>ServiceImpl.{hpp,cpp}` | business logic, one responsibility per service | driver, transport interfaces, db, core |
 | Transport | `main/share/transport/{ble,mqtt,wifi}/` (+ `impl/`) | radio / network I/O behind an interface | driver, core |
 | Command | `main/share/command/` | command codec, dispatcher, crypto | core |

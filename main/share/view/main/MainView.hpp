@@ -11,7 +11,7 @@ namespace Arcana::Lcd {
 /**
  * MainView — concrete View for 128x64 SSD1306 OLED.
  * Renders: title, temp, humi, records, rate.
- * Diff-based rendering via dirty flags.
+ * Diff-based rendering via dirty flags; a toast (LcdEffect) covers the view until it expires.
  *
  * Owns a FreeRTOS render task that blocks on xTaskNotifyWait.
  */
@@ -40,28 +40,9 @@ public:
     void render(Ssd1306& display, LcdOutput& out) override {
         char line[22];
 
-        // Toast active → show full-screen toast (like STM32)
-        if (out.toastExpiry > 0) {
-            // Check expiry
-            if (out.toastExpiry != 0xFFFFFFFF &&
-                xTaskGetTickCount() >= out.toastExpiry) {
-                // Toast expired → clear and redraw normal view
-                out.toastMsg[0] = '\0';
-                out.toastExpiry = 0;
-                out.dirty = DIRTY_ALL;
-                onEnter(display);
-                return;
-            }
-
-            if (out.dirty & DIRTY_TOAST) {
-                display.Clear();
-                display.DrawStringAt(0, 0, "====================");
-                display.DrawStringAt(0, 3, out.toastMsg);
-                display.DrawStringAt(0, 7, "====================");
-                display.Display();
-            }
-            out.dirty = 0;
-            return;
+        if (mToastExpiry > 0) {
+            if (mToastExpiry == LcdEffect::kNever || xTaskGetTickCount() < mToastExpiry) return;
+            closeToast(display, out);
         }
 
         // Normal view
@@ -90,6 +71,20 @@ public:
         display.Display();
     }
 
+    /// Show a toast full-screen (like STM32), or go back to the normal view
+    void onEffect(Ssd1306& display, LcdOutput& out, const LcdEffect& effect) override {
+        if (effect.expiry == 0) {
+            if (mToastExpiry > 0) closeToast(display, out);
+            return;
+        }
+        mToastExpiry = effect.expiry;
+        display.Clear();
+        display.DrawStringAt(0, 0, "====================");
+        display.DrawStringAt(0, 3, effect.message);
+        display.DrawStringAt(0, 7, "====================");
+        display.Display();
+    }
+
     void onExit(Ssd1306& display) override {
         display.Clear();
         display.Display();
@@ -114,7 +109,9 @@ public:
         auto* vm = input.viewModel;
         auto* disp = input.display;
         if (!vm || !disp) return false;
-        if (vm->output().dirty) {
+        LcdEffect effect;
+        if (vm->takeEffect(effect)) onEffect(*disp, vm->output(), effect);
+        if (vm->output().dirty || mToastExpiry > 0) {
             render(*disp, vm->output());
         }
         return true;
@@ -137,13 +134,19 @@ public:
             // Block until ViewModel notifies us (or timeout 500ms for safety)
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
 
-            if (vm->output().dirty) {
-                self->render(*disp, vm->output());
-            }
+            self->renderTaskStep();
         }
     }
 
 private:
+    /// Everything was covered by the toast, so everything is drawn again
+    void closeToast(Ssd1306& display, LcdOutput& out) {
+        mToastExpiry = 0;
+        out.dirty = DIRTY_ALL;
+        onEnter(display);
+    }
+
+    uint32_t mToastExpiry = 0;  ///< Tick when the toast ends (0 = no toast)
     TaskHandle_t mTaskHandle = nullptr;
 };
 

@@ -118,6 +118,8 @@ claims:
       - Tests/test_lcd_viewmodel.cpp
       - Tests/test_main_view.cpp
       - AllInputsCombineDirtyFlags
+      - ToastIsHandedOverOnce
+      - CoversTheViewUntilItExpires
   - id: mqtt-transport
     readme: "MQTT 5 command transport"
     wired:

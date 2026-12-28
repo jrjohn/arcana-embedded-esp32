@@ -7,7 +7,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <cstdint>
-#include <atomic>
+#include <cstring>
 
 namespace Arcana::Lcd {
 
@@ -16,7 +16,6 @@ enum DirtyFlag : uint8_t {
     DIRTY_SENSOR  = 0x01,
     DIRTY_STORAGE = 0x02,
     DIRTY_TIME    = 0x04,
-    DIRTY_TOAST   = 0x08,
     DIRTY_ALL     = 0xFF,
 };
 
@@ -29,15 +28,21 @@ struct LcdOutput {
     uint16_t rate = 0;        ///< records/sec
     uint32_t uptimeSec = 0;
 
-    // Toast overlay
-    char toastMsg[22] = {};   ///< Toast message (max 21 chars + null)
-    uint32_t toastExpiry = 0; ///< Tick when toast expires (0 = no toast)
-
     uint8_t dirty = DIRTY_ALL;
 };
 
+/// ViewModel effect — happens once: the view takes it and it is gone.
+/// A toast over the normal view until `expiry`.
+struct LcdEffect {
+    static constexpr uint32_t kNever = 0xFFFFFFFF;
+
+    char message[22] = {};    ///< max 21 chars + null
+    uint32_t expiry = 0;      ///< tick; kNever = until the next effect, 0 = back to the normal view
+};
+
 /**
- * ViewModel: subscribes to Service Observables, transforms data into LcdOutput.
+ * ViewModel: subscribes to Service Observables, transforms data into LcdOutput,
+ * and hands toasts to the view as LcdEffect.
  * Pure state transformation — no rendering code.
  */
 class MainViewModel {
@@ -88,24 +93,39 @@ public:
 
     /// Show a toast message for durationMs (0 = indefinite)
     void showToast(const char* msg, uint32_t durationMs = 5000) {
-        strncpy(mOutput.toastMsg, msg, sizeof(mOutput.toastMsg) - 1);
-        mOutput.toastMsg[sizeof(mOutput.toastMsg) - 1] = '\0';
-        mOutput.toastExpiry = (durationMs == 0)
-            ? 0xFFFFFFFF  // indefinite
+        LcdEffect effect;
+        strncpy(effect.message, msg, sizeof(effect.message) - 1);
+        effect.expiry = (durationMs == 0)
+            ? LcdEffect::kNever
             : xTaskGetTickCount() + pdMS_TO_TICKS(durationMs);
-        mOutput.dirty |= DIRTY_TOAST;
-        notifyRender();
+        send(effect);
     }
 
     /// Dismiss current toast
     void dismissToast() {
-        mOutput.toastMsg[0] = '\0';
-        mOutput.toastExpiry = 0;
-        mOutput.dirty |= DIRTY_TOAST | DIRTY_ALL;  // redraw everything
-        notifyRender();
+        send(LcdEffect{});
+    }
+
+    /// Take the pending effect (called by View). False if there is none.
+    bool takeEffect(LcdEffect& effect) {
+        taskENTER_CRITICAL(&mEffectLock);
+        const bool pending = mEffectPending;
+        if (pending) effect = mEffect;
+        mEffectPending = false;
+        taskEXIT_CRITICAL(&mEffectLock);
+        return pending;
     }
 
 private:
+    /// Toasts come from other tasks than the render task. A newer one replaces one not shown yet.
+    void send(const LcdEffect& effect) {
+        taskENTER_CRITICAL(&mEffectLock);
+        mEffect = effect;
+        mEffectPending = true;
+        taskEXIT_CRITICAL(&mEffectLock);
+        notifyRender();
+    }
+
     void notifyRender() {
         if (mRenderTask) {
             xTaskNotifyGive(mRenderTask);
@@ -113,6 +133,9 @@ private:
     }
 
     LcdOutput mOutput;
+    LcdEffect mEffect;
+    bool mEffectPending = false;
+    portMUX_TYPE mEffectLock = portMUX_INITIALIZER_UNLOCKED;
     TaskHandle_t mRenderTask = nullptr;
 };
 
