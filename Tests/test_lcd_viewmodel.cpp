@@ -15,8 +15,8 @@ TEST(MainViewModelTest, InitialOutputIsZero) {
     EXPECT_EQ(out.rate, 0);
     EXPECT_EQ(out.uptimeSec, 0u);
     EXPECT_EQ(out.dirty, DIRTY_ALL);
-    EXPECT_EQ(out.toastMsg[0], '\0');
-    EXPECT_EQ(out.toastExpiry, 0u);
+    LcdEffect effect;
+    EXPECT_FALSE(vm.takeEffect(effect));
 }
 
 // ── Sensor data subscription ────────────────────────────────────────────────
@@ -71,36 +71,50 @@ TEST(MainViewModelTest, TimerTickConvertsToSeconds) {
     EXPECT_NE(vm.output().dirty & DIRTY_TIME, 0);
 }
 
-// ── Toast ───────────────────────────────────────────────────────────────────
+// ── Effect: toast ───────────────────────────────────────────────────────────
 
-TEST(MainViewModelTest, ShowToastSetsMessageAndDirtyFlag) {
+extern TickType_t g_test_tick_count;  // defined in mocks/esp_stubs.cpp
+
+TEST(MainViewModelTest, ToastIsHandedOverOnce) {
     MainViewModel vm;
+    vm.output().dirty = 0;
+    g_test_tick_count = 100;
     vm.showToast("Hello", 5000);
-    EXPECT_STREQ(vm.output().toastMsg, "Hello");
-    EXPECT_NE(vm.output().toastExpiry, 0u);
-    EXPECT_NE(vm.output().dirty & DIRTY_TOAST, 0);
+    g_test_tick_count = 0;
+
+    LcdEffect effect;
+    ASSERT_TRUE(vm.takeEffect(effect));
+    EXPECT_STREQ(effect.message, "Hello");
+    EXPECT_EQ(effect.expiry, 100u + pdMS_TO_TICKS(5000));
+    EXPECT_FALSE(vm.takeEffect(effect));
+    EXPECT_EQ(vm.output().dirty, 0);  // no change of the state
 }
 
-TEST(MainViewModelTest, ShowToastIndefiniteUsesMaxExpiry) {
+TEST(MainViewModelTest, NewerToastReplacesOneNotShownYet) {
     MainViewModel vm;
-    vm.showToast("Forever", 0);
-    EXPECT_EQ(vm.output().toastExpiry, 0xFFFFFFFFu);
+    vm.showToast("1/3", 0);
+    vm.showToast("2/3", 0);
+    LcdEffect effect;
+    ASSERT_TRUE(vm.takeEffect(effect));
+    EXPECT_STREQ(effect.message, "2/3");
+    EXPECT_EQ(effect.expiry, LcdEffect::kNever);
+    EXPECT_FALSE(vm.takeEffect(effect));
 }
 
 TEST(MainViewModelTest, ShowToastTruncatesLongMessage) {
     MainViewModel vm;
-    const char* longMsg = "This is a really long toast message that exceeds the buffer";
-    vm.showToast(longMsg, 1000);
-    EXPECT_LT(strlen(vm.output().toastMsg), 22u);  // null-terminated within buffer
+    vm.showToast("This is a really long toast message that exceeds the buffer", 1000);
+    LcdEffect effect;
+    ASSERT_TRUE(vm.takeEffect(effect));
+    EXPECT_STREQ(effect.message, "This is a really long");
 }
 
-TEST(MainViewModelTest, DismissToastClearsMessage) {
+TEST(MainViewModelTest, DismissToastSendsTheNormalView) {
     MainViewModel vm;
-    vm.showToast("Bye", 5000);
     vm.dismissToast();
-    EXPECT_EQ(vm.output().toastMsg[0], '\0');
-    EXPECT_EQ(vm.output().toastExpiry, 0u);
-    EXPECT_NE(vm.output().dirty & DIRTY_ALL, 0);  // forces full redraw
+    LcdEffect effect;
+    ASSERT_TRUE(vm.takeEffect(effect));
+    EXPECT_EQ(effect.expiry, 0u);
 }
 
 // ── Multiple subscriptions interaction ──────────────────────────────────────
@@ -154,6 +168,5 @@ TEST(MainViewModelTest, DirtyFlagValuesAreUnique) {
     EXPECT_EQ(int(DIRTY_SENSOR),  0x01);
     EXPECT_EQ(int(DIRTY_STORAGE), 0x02);
     EXPECT_EQ(int(DIRTY_TIME),    0x04);
-    EXPECT_EQ(int(DIRTY_TOAST),   0x08);
     EXPECT_EQ(int(DIRTY_ALL),     0xFF);
 }

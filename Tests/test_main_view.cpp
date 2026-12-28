@@ -94,27 +94,82 @@ TEST(MainViewTest, RenderStorageDirtyDrawsTodayTotalAndRate) {
     EXPECT_TRUE(foundRate);
 }
 
-// ── Toast overlay rendering ─────────────────────────────────────────────────
+// ── Toast: from the ViewModel to the display and back ──────────────────────
 
-TEST(MainViewTest, ToastRendersFullScreenWhenActive) {
-    MainView view;
-    auto display = makeDisplay();
-    LcdOutput output;
-    strncpy(output.toastMsg, "Uploading...", sizeof(output.toastMsg) - 1);
-    output.toastExpiry = 0xFFFFFFFF;
-    output.dirty = DIRTY_TOAST;
+extern TickType_t g_test_tick_count;  // defined in mocks/esp_stubs.cpp
 
-    view.render(display, output);
-
-    EXPECT_GE(g_ssdCounters.clearCount, 1);
-    bool foundToast = false;
+static bool drawn(const std::string& text) {
     for (auto& s : g_ssdCounters.drawnStrings) {
-        if (s.second.find("Uploading") != std::string::npos) {
-            foundToast = true;
-            break;
-        }
+        if (s.second.find(text) != std::string::npos) return true;
     }
-    EXPECT_TRUE(foundToast);
+    return false;
+}
+
+class MainViewToastTest : public ::testing::Test {
+protected:
+    MainView view;
+    MainViewModel vm;
+    Ssd1306 display = makeDisplay();
+
+    void SetUp() override {
+        view.input.viewModel = &vm;
+        view.input.display = &display;
+        g_test_tick_count = 100;
+        ASSERT_TRUE(view.renderTaskStep());
+    }
+    void TearDown() override { g_test_tick_count = 0; }
+
+    /// What one turn of the render task draws
+    void step() {
+        g_ssdCounters = Ssd1306Counters{};
+        ASSERT_TRUE(view.renderTaskStep());
+    }
+};
+
+TEST_F(MainViewToastTest, CoversTheViewUntilItExpires) {
+    vm.showToast("Done!", 50);
+    step();
+    EXPECT_EQ(g_ssdCounters.clearCount, 1);
+    EXPECT_TRUE(drawn("Done!"));
+
+    vm.output().temperature = 21.5f;
+    vm.output().dirty = DIRTY_SENSOR;
+    step();
+    EXPECT_TRUE(g_ssdCounters.drawnStrings.empty());  // still covered
+
+    // Nothing new arrives, the time alone ends it
+    vm.output().dirty = 0;
+    g_test_tick_count = 100 + pdMS_TO_TICKS(50);
+    step();
+    EXPECT_TRUE(drawn("Arcana ESP32"));
+    EXPECT_TRUE(drawn("21.5 C"));
+    EXPECT_FALSE(drawn("Done!"));
+
+    step();
+    EXPECT_TRUE(g_ssdCounters.drawnStrings.empty());
+}
+
+TEST_F(MainViewToastTest, WithoutADurationStaysUntilTheNextEffect) {
+    vm.showToast("Uploading...", 0);
+    step();
+    g_test_tick_count = 0xFFFFFFF0;
+    step();
+    EXPECT_TRUE(g_ssdCounters.drawnStrings.empty());
+
+    vm.showToast("1/3", 0);
+    step();
+    EXPECT_TRUE(drawn("1/3"));
+
+    vm.dismissToast();
+    step();
+    EXPECT_TRUE(drawn("Arcana ESP32"));
+    EXPECT_TRUE(drawn("Temp:"));
+}
+
+TEST_F(MainViewToastTest, DismissWithoutAToastDrawsNothing) {
+    vm.dismissToast();
+    step();
+    EXPECT_TRUE(g_ssdCounters.drawnStrings.empty());
 }
 
 // ── No dirty flags → render is essentially a no-op ──────────────────────────
@@ -139,26 +194,6 @@ TEST(MainViewTest, OnExitClearsDisplay) {
 
     view.onExit(display);
     EXPECT_GT(g_ssdCounters.clearCount, clearsBefore);
-}
-
-// ── Toast expiry triggers redraw via onEnter ──────────────────────────────
-
-extern TickType_t g_test_tick_count;  // defined in mocks/esp_stubs.cpp
-
-TEST(MainViewTest, ToastExpiryRedrawsNormalView) {
-    MainView view;
-    auto display = makeDisplay();
-    LcdOutput output;
-    strncpy(output.toastMsg, "Saving", sizeof(output.toastMsg) - 1);
-    output.toastExpiry = 100;  // expires at tick 100
-    output.dirty = DIRTY_TOAST;
-
-    g_test_tick_count = 200;  // already past expiry → redraw
-    view.render(display, output);
-    g_test_tick_count = 0;  // restore for other tests
-
-    EXPECT_EQ(output.toastMsg[0], '\0');
-    EXPECT_EQ(output.toastExpiry, 0u);
 }
 
 TEST(MainViewTest, StartCreatesRenderTask) {
