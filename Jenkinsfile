@@ -115,8 +115,11 @@ pipeline {
                     # with "Failed to delete workspace" (main red 5x in a row, 2026-11-14). Hand every
                     # file back to the Jenkins user on the way out, whether the build passed or not.
                     JUID=$(id -u); JGID=$(id -g)
-                    trap 'PROJECT_PATH="$HOST_WS" docker compose -f docker-compose.ci.yml run --rm --no-deps --entrypoint chown esp32-build -R "$JUID:$JGID" /project || true' EXIT
-                    PROJECT_PATH="$HOST_WS" docker compose -f docker-compose.ci.yml run --rm esp32-build
+                    C="esp32-build-$(printf '%s' "${BRANCH_NAME}-${BUILD_NUMBER}" | tr -c 'A-Za-z0-9_.-' '-')"
+                    trap 'docker rm -fv "$C" >/dev/null 2>&1; PROJECT_PATH="$HOST_WS" docker compose -f docker-compose.ci.yml run --rm --no-deps --entrypoint chown esp32-build -R "$JUID:$JGID" /project || true' EXIT
+                    # sh skips the EXIT trap when Jenkins stops the step (abort, timeout): make TERM a normal exit
+                    trap 'exit 143' TERM INT HUP
+                    PROJECT_PATH="$HOST_WS" docker compose -f docker-compose.ci.yml run --rm --name "$C" esp32-build
                 '''
             }
         }
@@ -146,7 +149,9 @@ pipeline {
                     # Branch in the name: BUILD_NUMBER restarts at 1 on every branch, so concurrent builds of
                     # two branches shared this name and one's `docker rm -f` removed the other's container.
                     TEST_CTR="esp32-test-runner-$(printf '%s' "${BRANCH_NAME}-${BUILD_NUMBER}" | tr -c 'A-Za-z0-9_.-' '-')"
-                    docker rm -f "$TEST_CTR" 2>/dev/null || true
+                    trap 'docker rm -fv "$TEST_CTR" >/dev/null 2>&1 || true' EXIT
+                    trap 'exit 143' TERM INT HUP
+                    docker rm -fv "$TEST_CTR" 2>/dev/null || true
                     docker compose -f docker-compose.test.yml build
                     # `run test` is a no-op echo; its only purpose is to spawn a container we
                     # can docker cp coverage out of (DinD-safe — no host bind mount).
@@ -154,7 +159,7 @@ pipeline {
                     rm -rf ./coverage.xml ./coverage.info
                     docker cp "$TEST_CTR":/workspace/coverage.xml ./coverage.xml
                     docker cp "$TEST_CTR":/workspace/coverage.info ./coverage.info
-                    docker rm -f "$TEST_CTR" 2>/dev/null || true
+                    docker rm -fv "$TEST_CTR" 2>/dev/null || true
                     ls -lh coverage.xml coverage.info
                 '''
             }
@@ -214,6 +219,7 @@ pipeline {
                     def sqRc = sh(returnStatus: true, script: """
                         SQ="arcana-safe-qube-\$(printf '%s' "\${BRANCH_NAME}-\${BUILD_NUMBER}" | tr -c 'A-Za-z0-9_.-' '-')"
                         trap 'docker rm -fv "\$SQ" >/dev/null 2>&1 || true' EXIT
+                        trap 'exit 143' TERM INT HUP
                         docker rm -fv "\$SQ" 2>/dev/null || true
                         # Pinned in tools/safe-qube.version; NO :latest fallback (an unpinned image would
                         # change the verdict without a commit here).
@@ -268,7 +274,9 @@ pipeline {
                     # at once used the same name and one's `docker rm -f` deleted the other's container
                     # (arcana-ios PR-14/PR-15, 2026-09-30: "destination ...:/src must be a directory").
                     AQ="arcana-arch-qube-esp32-$(printf '%s' "${BRANCH_NAME}-${BUILD_NUMBER}" | tr -c 'A-Za-z0-9_.-' '-')"
-                    docker rm -f "$AQ" 2>/dev/null || true
+                    trap 'docker rm -fv "$AQ" >/dev/null 2>&1 || true' EXIT
+                    trap 'exit 143' TERM INT HUP
+                    docker rm -fv "$AQ" 2>/dev/null || true
                     # Same pinned image as tools/arch-check.sh (tools/arch-qube.version).
                     AQ_IMAGE=$(bash tools/arch-qube-image.sh)
                     echo "arch-qube image: $AQ_IMAGE"
@@ -283,7 +291,7 @@ pipeline {
                     AQ_RC=$?
                     mkdir -p arch-qube-reports
                     docker cp "$AQ":/output/. arch-qube-reports/ 2>/dev/null || true
-                    docker rm -f "$AQ" 2>/dev/null || true
+                    docker rm -fv "$AQ" 2>/dev/null || true
                     exit $AQ_RC
                 '''
             }
