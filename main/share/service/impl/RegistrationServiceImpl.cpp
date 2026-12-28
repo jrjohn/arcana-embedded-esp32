@@ -193,7 +193,7 @@ bool RegistrationServiceImpl::loadCredentials() {
             mCreds.valid = true;
             ESP_LOGI(TAG, "Credentials loaded from device.ats (user=%s broker=%s:%u)",
                      mCreds.mqttUser, mCreds.mqttBroker, mCreds.mqttPort);
-            ESP_LOGI(TAG, "  uploadToken=%.60s...", mCreds.uploadToken);
+            ESP_LOGI(TAG, "  uploadToken=%s", mCreds.uploadToken[0] ? "(set)" : "(none)");
             ESP_LOGI(TAG, "  topicPrefix=%s", mCreds.topicPrefix);
             return true;
         }
@@ -263,7 +263,7 @@ bool RegistrationServiceImpl::refreshToken() {
     }
     // LCOV_EXCL_STOP
 
-    ESP_LOGI(TAG, "Token refreshed: %.60s...", mCreds.uploadToken);
+    ESP_LOGI(TAG, "Token refreshed");
     return mCreds.valid;
 }
 
@@ -477,7 +477,7 @@ bool RegistrationServiceImpl::httpRegister() {
 
     ESP_LOGI(TAG, "Registration successful: user=%s broker=%s:%u",
              mCreds.mqttUser, mCreds.mqttBroker, mCreds.mqttPort);
-    ESP_LOGI(TAG, "  uploadToken=%.60s...", mCreds.uploadToken);
+    ESP_LOGI(TAG, "  uploadToken=%s", mCreds.uploadToken[0] ? "(set)" : "(none)");
     return true;
 }
 

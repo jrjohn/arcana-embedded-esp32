@@ -15,6 +15,7 @@
 #include "esp_task_wdt.h"
 #include "impl/AtsStorageServiceImpl.hpp"
 #include "impl/MqttTransportServiceImpl.hpp"
+#include "impl/OtaServiceImpl.hpp"
 #include "impl/SensorServiceImpl.hpp"
 #include "impl/WifiServiceImpl.hpp"
 #include "mqtt_client.h"
@@ -57,6 +58,8 @@ struct Observed {
     bool reachedLoop = false, bootConnected = false, reconnected = false, wdtPausedDuringJoin = false;
     int bootAborts = 0, healthyPolls = 0;
     uint32_t lostAt = 0, joinedAt = 0;
+    int confirms = 0;
+    bool confirmedStarted = false, confirmedBeforeLoop = false;
 } gObs;
 
 // Runs inside every vTaskDelay() of AppContainer::run().
@@ -130,6 +133,11 @@ struct AppContainerTest : ::testing::Test {
         g_test_vtaskdelay_hook = script;
         g_test_wifi.joins = {TestWifiRecorder::Join::Rejected};   // AP not up yet at power-on
         Storage::AtsStorageServiceImpl::getInstance().test_setReady(true);
+        OtaServiceImpl::onConfirm = [] {
+            gObs.confirms++;
+            gObs.confirmedBeforeLoop = !gObs.reachedLoop;
+            gObs.confirmedStarted = Wifi::WifiServiceImpl::getInstance().isConnected() && g_test_mqtt.startCalls > 0;
+        };
         try { AppContainer::getInstance().run(); } catch (const StopRun&) {}
         g_test_vtaskdelay_hook = nullptr;
 
@@ -157,6 +165,14 @@ TEST_F(AppContainerTest, BootRetriesWifiThenSyncsTimeAndReachesTheMainLoop) {
     EXPECT_TRUE(gObs.bootConnected);
     EXPECT_EQ(gObs.bootAborts, 0);
     EXPECT_EQ(g_test_wifi.sntpWaits, 1);
+}
+
+// Without this call the bootloader goes back to the old firmware on the next reset; called too
+// early, it keeps a firmware that cannot start.
+TEST_F(AppContainerTest, NewFirmwareIsConfirmedOnceAfterEverythingStarted) {
+    EXPECT_EQ(gObs.confirms, 1);
+    EXPECT_TRUE(gObs.confirmedStarted) << "confirmed before the services were started";
+    EXPECT_TRUE(gObs.confirmedBeforeLoop);
 }
 
 TEST_F(AppContainerTest, LostLinkIsRejoinedAfterFiveMinutesWithTheWatchdogPaused) {

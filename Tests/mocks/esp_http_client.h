@@ -99,6 +99,9 @@ void http_test_set_write_stalls(int count);
 void http_test_set_read_fail_after(int bytes);
 int http_test_get_last_post_len(void);
 const uint8_t* http_test_get_last_post_data(void);
+const uint8_t* http_test_get_uploaded(int* len);        // everything written since the reset
+const char* http_test_get_header(const char* name);     // last value set since the reset
+int http_test_get_perform_calls(void);
 
 #ifdef __cplusplus
 }

@@ -84,5 +84,7 @@ struct OtaServiceImpl : OtaService {
     bool startUpdate(const char*, uint16_t, const char*, uint32_t, uint32_t) override { return false; }
     uint8_t getProgress() const override { return 0; }
     bool isActive() const override { return false; }
+    static inline void (*onConfirm)() = nullptr;     // what run() had done by then
+    bool confirmRunningImage() override { if (onConfirm) onConfirm(); return true; }
 };
 } // namespace Arcana

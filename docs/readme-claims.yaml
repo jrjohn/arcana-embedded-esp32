@@ -208,6 +208,8 @@ claims:
         from: main/share/AppContainer.cpp
     tests:
       - Tests/test_ota_service.cpp
+      - Tests/test_app_container.cpp
+      - NewFirmwareIsConfirmedOnceAfterEverythingStarted
       - SignedNewerImageIsFlashedAndActivated
       - TamperedImageIsRejectedAndNotActivated
       - ImageSignedByOtherKeyIsRejected
