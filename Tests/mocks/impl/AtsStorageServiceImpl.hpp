@@ -15,16 +15,17 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 namespace Arcana::Storage {
-// Fully-inline host read port (reads /sdcard fixtures) standing in for the
+// Fully-inline host read port (reads HOST_SDCARD_DIR fixtures) standing in for the
 // production ExFatFilePort. Inline so it adds no link dependency to the many
 // test targets that include this mock (a concrete .cpp-backed port would need
 // its vtable linked everywhere).
 class HostReadPort : public arcana::ats::IFilePort {
 public:
     bool open(const char* path, uint8_t) override {
-        char p[80]; snprintf(p, sizeof(p), "/sdcard/%s", path);
+        char p[512]; snprintf(p, sizeof(p), HOST_SDCARD_DIR "/%s", path);
         mFp = fopen(p, "rb"); return mFp != nullptr;
     }
     bool close() override { if (mFp) { fclose(mFp); mFp = nullptr; } mRead = 0; return true; }
@@ -83,7 +84,8 @@ public:
         return n;
     }
     bool isDateUploaded(uint32_t) override { return false; }
-    void markUploaded(uint32_t) override   {}
+    void markUploaded(uint32_t date) override { mUploaded.push_back(date); }
+    std::vector<uint32_t> mUploaded;            // test_: dates reported as uploaded
 
     bool isReady() const override { return mDbReady; }
 
@@ -92,7 +94,7 @@ public:
     ExFatVolume* exfatVolume() override { return nullptr; }
 
     // Upload read path: production returns an ExFatFilePort on the exFAT volume +
-    // the SD mutex. The stub returns a host VfsFilePort (reads /sdcard fixtures)
+    // the SD mutex. The stub returns a host VfsFilePort (reads HOST_SDCARD_DIR)
     // and a no-op mutex, so HttpUploadServiceImpl's read loop is testable on the
     // host without SdFat.
     arcana::ats::IFilePort* uploadReadPort() override { return &mUploadPort; }
@@ -136,7 +138,9 @@ public:
         memset(mLastSaveData, 0, sizeof(mLastSaveData));
         mLastSaveLen = 0;
         mUploadPause = false;
+        mUploaded.clear();
     }
+    bool test_isPaused() const { return mUploadPause; }
     uint16_t test_lastSaveLen() const { return mLastSaveLen; }
     const uint8_t* test_lastSaveData() const { return mLastSaveData; }
 
@@ -149,7 +153,7 @@ private:
         void unlock() override {}
     };
     NopMutex mSdMutex;
-    HostReadPort mUploadPort;   // reads /sdcard/<name> fixtures
+    HostReadPort mUploadPort;   // reads HOST_SDCARD_DIR/<name>
 
     bool mDbReady = false;
     bool mLoadOk = false;

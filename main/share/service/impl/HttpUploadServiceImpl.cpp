@@ -89,7 +89,7 @@ uint8_t HttpUploadServiceImpl::uploadPendingFiles() {
         ESP_LOGW(TAG, "Upload token expired — refreshing");
         if (regSvc.refreshToken()) {
             token = regSvc.credentials().uploadToken;
-            ESP_LOGI(TAG, "New token: %.40s...", token);
+            ESP_LOGI(TAG, "Upload token refreshed");
         } else {
             ESP_LOGE(TAG, "Token refresh failed — upload will likely fail");
         }

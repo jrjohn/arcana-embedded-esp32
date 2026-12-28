@@ -17,6 +17,13 @@ FetchContent_Declare(googletest
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 
+# ── SD card ───────────────────────────────────────────────────────────────────
+# The mocks open card files here. It was /sdcard, which only root can create, and the upload
+# tests skipped themselves everywhere else.
+set(HOST_SDCARD_DIR ${CMAKE_BINARY_DIR}/sdcard)
+file(MAKE_DIRECTORY ${HOST_SDCARD_DIR})
+add_compile_definitions(HOST_SDCARD_DIR="${HOST_SDCARD_DIR}")
+
 # ── Paths ─────────────────────────────────────────────────────────────────────
 set(PROJECT_ROOT  ${CMAKE_SOURCE_DIR}/..)
 set(MOCKS_DIR     ${CMAKE_SOURCE_DIR}/mocks)
@@ -397,7 +404,7 @@ if(MBEDTLS_INCLUDE_DIR AND MBEDCRYPTO_LIB)
         )
         add_test(NAME test_command_codec_encrypted COMMAND test_command_codec_encrypted)
     else()
-        message(WARNING "nanopb not vendored — skipping test_command_codec")
+        message(FATAL_ERROR "nanopb not vendored — test_command_codec, test_app_container and test_command_session cannot be built")
     endif()
 
     # ── test_key_exchange_manager (ECDH P-256 + HKDF + HMAC, real mbedtls) ──
@@ -576,7 +583,7 @@ if(MBEDTLS_INCLUDE_DIR AND MBEDCRYPTO_LIB)
     )
     add_test(NAME test_command_service COMMAND test_command_service)
 else()
-    message(WARNING "mbedtls/mbedcrypto not found — skipping test_command_factory and test_command_dispatcher")
+    message(FATAL_ERROR "mbedtls/mbedcrypto not found — most tests cannot be built (install libmbedtls-dev or use Dockerfile.test)")
 endif()
 
 # ── test_crypto_engine (AES-256-CCM, requires real mbedtls) ──────────────────
@@ -608,7 +615,7 @@ if(MBEDCRYPTO_LIB AND MBEDTLS_INCLUDE_DIR)
     )
     add_test(NAME test_crypto_engine COMMAND test_crypto_engine)
 else()
-    message(WARNING "mbedtls not found — skipping test_crypto_engine (install libmbedtls-dev)")
+    message(FATAL_ERROR "mbedtls not found — test_crypto_engine cannot be built (install libmbedtls-dev)")
 endif()
 
 # demo:end

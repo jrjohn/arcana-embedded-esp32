@@ -6,27 +6,16 @@
 #include "esp_http_client.h"
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <vector>
 #include <sys/stat.h>
 #include <unistd.h>
 
 using namespace Arcana::Upload;
 using namespace Arcana::Registration;
 
-// Production code hard-codes /sdcard as the mount point. The test fixture
-// tries to create it at startup; if mkdir fails (non-root host), file-
-// dependent tests are skipped.
-static bool g_sdcardAvailable = false;
-
 class HttpUploadServiceTest : public ::testing::Test {
 protected:
-    static void SetUpTestSuite() {
-        // Try to create /sdcard. Will succeed in Docker (root), fail on
-        // an unprivileged macOS dev box.
-        if (mkdir("/sdcard", 0755) == 0 || access("/sdcard", W_OK) == 0) {
-            g_sdcardAvailable = true;
-        }
-    }
-
     void SetUp() override {
         http_test_reset();
         Arcana::Storage::AtsStorageServiceImpl::getInstance().test_reset();
@@ -46,21 +35,36 @@ protected:
         http_test_reset();
     }
 
-    // Helper: write a file under /sdcard with the given content
-    bool writeFile(const char* name, const uint8_t* data, size_t len) {
-        if (!g_sdcardAvailable) return false;
-        char path[64];
-        snprintf(path, sizeof(path), "/sdcard/%s", name);
-        FILE* fp = fopen(path, "wb");
-        if (!fp) return false;
-        fwrite(data, 1, len, fp);
+    // Card files, in the directory the mocked read port opens
+    static std::string cardPath(const char* name) { return std::string(HOST_SDCARD_DIR "/") + name; }
+    void writeFile(const char* name, const uint8_t* data, size_t len) {
+        FILE* fp = fopen(cardPath(name).c_str(), "wb");
+        ASSERT_NE(fp, nullptr) << "cannot write " << cardPath(name);
+        EXPECT_EQ(fwrite(data, 1, len, fp), len);
         fclose(fp);
-        return true;
     }
-    void removeFile(const char* name) {
-        char path[64];
-        snprintf(path, sizeof(path), "/sdcard/%s", name);
-        unlink(path);
+    void removeFile(const char* name) { unlink(cardPath(name).c_str()); }
+
+    static std::vector<uint8_t> uploaded() {
+        int len = 0;
+        const uint8_t* p = http_test_get_uploaded(&len);
+        return {p, p + len};
+    }
+    static void respond(const char* body, int status) {
+        http_test_set_response(reinterpret_cast<const uint8_t*>(body), (int)strlen(body), status);
+    }
+    // Registers the device with this upload token
+    static void loadToken(const char* token) {
+        uint8_t buf[256] = {0};
+        auto& reg = RegistrationServiceImpl::getInstance();
+        memcpy(buf, reg.deviceId(), 12);
+        strcpy((char*)buf + 72, "broker.example.com");
+        strcpy((char*)buf + 110, token);
+        buf[218] = 0xCE; buf[219] = 0xED;
+        auto& storage = Arcana::Storage::AtsStorageServiceImpl::getInstance();
+        storage.test_setLoadOk(true);
+        storage.test_setLoadData(buf, 256);
+        ASSERT_TRUE(reg.loadCredentials());
     }
 };
 
@@ -87,8 +91,6 @@ TEST_F(HttpUploadServiceTest, UploadPendingFilesReturnsZeroWhenStorageNotReady) 
 }
 
 TEST_F(HttpUploadServiceTest, UploadPendingFilesAllFailWithoutFiles) {
-    if (!g_sdcardAvailable) GTEST_SKIP() << "/sdcard not available on this host";
-
     auto& svc = HttpUploadServiceImpl::getInstance();
     auto& storage = Arcana::Storage::AtsStorageServiceImpl::getInstance();
     storage.test_setReady(true);
@@ -106,15 +108,12 @@ TEST_F(HttpUploadServiceTest, UploadPendingFilesAllFailWithoutFiles) {
 // ── uploadFile early-exit ───────────────────────────────────────────────────
 
 TEST_F(HttpUploadServiceTest, UploadFileNonexistentReturnsFalse) {
-    if (!g_sdcardAvailable) GTEST_SKIP() << "/sdcard not available on this host";
     auto& svc = HttpUploadServiceImpl::getInstance();
     removeFile("nonexistent.ats");
     EXPECT_FALSE(svc.uploadFile("nonexistent.ats", "DEV001", "tok|9999|sig"));
 }
 
 TEST_F(HttpUploadServiceTest, UploadFileEmptyFileReturnsFalse) {
-    if (!g_sdcardAvailable) GTEST_SKIP() << "/sdcard not available on this host";
-
     // Create an empty file
     writeFile("empty.ats", nullptr, 0);
 
@@ -127,8 +126,6 @@ TEST_F(HttpUploadServiceTest, UploadFileEmptyFileReturnsFalse) {
 // ── Cancel handling ─────────────────────────────────────────────────────────
 
 TEST_F(HttpUploadServiceTest, CancelDuringUploadStops) {
-    if (!g_sdcardAvailable) GTEST_SKIP() << "/sdcard not available on this host";
-
     // Create a file with some content
     uint8_t data[2048];
     memset(data, 0xAB, sizeof(data));
@@ -164,8 +161,6 @@ TEST_F(HttpUploadServiceTest, ProgressCallbackInvocation) {
 }
 
 TEST_F(HttpUploadServiceTest, ProgressCallbackFiresDuringUpload) {
-    if (!g_sdcardAvailable) GTEST_SKIP() << "/sdcard not available";
-
     auto& svc = HttpUploadServiceImpl::getInstance();
     s_cbCalls = 0;
     svc.setProgressCallback(test_progress_cb, nullptr);
@@ -203,8 +198,6 @@ TEST_F(HttpUploadServiceTest, SetProgressCallbackNullClears) {
 // just needs to return *some* valid value (or 0 to start fresh).
 
 TEST_F(HttpUploadServiceTest, UploadFileSizeMatchesServerSizeSkipsUpload) {
-    if (!g_sdcardAvailable) GTEST_SKIP() << "/sdcard not available";
-
     // 100-byte file
     uint8_t data[100];
     memset(data, 0x42, sizeof(data));
@@ -223,8 +216,6 @@ TEST_F(HttpUploadServiceTest, UploadFileSizeMatchesServerSizeSkipsUpload) {
 }
 
 TEST_F(HttpUploadServiceTest, UploadFileResume404TreatedAsZeroOffset) {
-    if (!g_sdcardAvailable) GTEST_SKIP() << "/sdcard not available";
-
     // 200-byte file
     uint8_t data[200];
     memset(data, 0x55, sizeof(data));
@@ -237,31 +228,30 @@ TEST_F(HttpUploadServiceTest, UploadFileResume404TreatedAsZeroOffset) {
                            (int)strlen(body), 404);
 
     auto& svc = HttpUploadServiceImpl::getInstance();
-    // Result depends on whether the second response (for the upload itself)
-    // is treated as success — accept either; we just want to cover the 404
-    // branch in queryServerOffset.
-    (void)svc.uploadFile("new.ats", "DEV001", "tok|9999|sig");
+    // The same 404 answers the upload itself, so the file does not count as uploaded.
+    EXPECT_FALSE(svc.uploadFile("new.ats", "DEV001", "tok|9999|sig"));
+    EXPECT_EQ(uploaded(), std::vector<uint8_t>(data, data + sizeof(data)));
+    EXPECT_STREQ(http_test_get_header("Content-Range"), "bytes 0-199/200");
+    EXPECT_STREQ(http_test_get_header("Authorization"), "Bearer tok|9999|sig");
 
     removeFile("new.ats");
 }
 
 // ── TLS write stall (w==0) recovers after a few retries ──────────────────────
 TEST_F(HttpUploadServiceTest, UploadFileWriteStallRecovers) {
-    if (!g_sdcardAvailable) GTEST_SKIP() << "/sdcard not available";
     uint8_t data[200];
     memset(data, 0x33, sizeof(data));
     writeFile("stall.ats", data, sizeof(data));
-    const char* body = "not found";
-    http_test_set_response(reinterpret_cast<const uint8_t*>(body), (int)strlen(body), 404);
+    respond("{\"size\":0}", 200);
     http_test_set_write_stalls(2);   // first 2 writes stall (return 0), then resume
     auto& svc = HttpUploadServiceImpl::getInstance();
-    (void)svc.uploadFile("stall.ats", "DEV001", "tok|9999|sig");   // should recover + finish
+    EXPECT_TRUE(svc.uploadFile("stall.ats", "DEV001", "tok|9999|sig"));
+    EXPECT_EQ(uploaded(), std::vector<uint8_t>(data, data + sizeof(data))) << "bytes lost or sent twice";
     removeFile("stall.ats");
 }
 
 // ── TLS write stalls past the 8× give-up threshold → upload aborts ───────────
 TEST_F(HttpUploadServiceTest, UploadFileWriteStallGivesUp) {
-    if (!g_sdcardAvailable) GTEST_SKIP() << "/sdcard not available";
     uint8_t data[200];
     memset(data, 0x77, sizeof(data));
     writeFile("stall8.ats", data, sizeof(data));
@@ -275,7 +265,6 @@ TEST_F(HttpUploadServiceTest, UploadFileWriteStallGivesUp) {
 
 // ── mid-stream SD read error aborts the upload ───────────────────────────────
 TEST_F(HttpUploadServiceTest, UploadFileReadErrorAborts) {
-    if (!g_sdcardAvailable) GTEST_SKIP() << "/sdcard not available";
     uint8_t data[2048];
     memset(data, 0x99, sizeof(data));
     writeFile("uprderr.ats", data, sizeof(data));
@@ -289,8 +278,6 @@ TEST_F(HttpUploadServiceTest, UploadFileReadErrorAborts) {
 }
 
 TEST_F(HttpUploadServiceTest, UploadFileResume500TreatedAsZeroOffset) {
-    if (!g_sdcardAvailable) GTEST_SKIP() << "/sdcard not available";
-
     uint8_t data[150];
     memset(data, 0xAA, sizeof(data));
     writeFile("error.ats", data, sizeof(data));
@@ -300,14 +287,13 @@ TEST_F(HttpUploadServiceTest, UploadFileResume500TreatedAsZeroOffset) {
                            (int)strlen(body), 500);
 
     auto& svc = HttpUploadServiceImpl::getInstance();
-    (void)svc.uploadFile("error.ats", "DEV001", "tok|9999|sig");
+    EXPECT_FALSE(svc.uploadFile("error.ats", "DEV001", "tok|9999|sig"));
+    EXPECT_STREQ(http_test_get_header("Content-Range"), "bytes 0-149/150");
 
     removeFile("error.ats");
 }
 
 TEST_F(HttpUploadServiceTest, QueryServerOffsetOpenFailure) {
-    if (!g_sdcardAvailable) GTEST_SKIP() << "/sdcard not available";
-
     uint8_t data[100];
     memset(data, 0xBB, sizeof(data));
     writeFile("openfail.ats", data, sizeof(data));
@@ -324,8 +310,6 @@ TEST_F(HttpUploadServiceTest, QueryServerOffsetOpenFailure) {
 }
 
 TEST_F(HttpUploadServiceTest, UploadFilePartialWriteFailure) {
-    if (!g_sdcardAvailable) GTEST_SKIP() << "/sdcard not available";
-
     // 4KB file → write loop runs ~4 iterations
     uint8_t data[4096];
     memset(data, 0xCC, sizeof(data));
@@ -347,11 +331,9 @@ TEST_F(HttpUploadServiceTest, UploadFilePartialWriteFailure) {
 // ── uploadFile resume from server-reported offset ──────────────────────────
 
 TEST_F(HttpUploadServiceTest, UploadFileResumesFromServerOffset) {
-    if (!g_sdcardAvailable) GTEST_SKIP() << "/sdcard not available";
-
     // 200-byte file
     uint8_t data[200];
-    memset(data, 0xDD, sizeof(data));
+    for (size_t i = 0; i < sizeof(data); i++) data[i] = static_cast<uint8_t>(i);
     writeFile("resume.ats", data, sizeof(data));
 
     // Server says it has 50 bytes already → fseek(50), upload remaining 150
@@ -360,9 +342,9 @@ TEST_F(HttpUploadServiceTest, UploadFileResumesFromServerOffset) {
                            (int)strlen(json), 200);
 
     auto& svc = HttpUploadServiceImpl::getInstance();
-    // The actual upload status reuses the same canned response (200) so the
-    // result is true. Even if interpretation differs we cover the resume path.
-    (void)svc.uploadFile("resume.ats", "DEV001", "tok|9999|sig");
+    EXPECT_TRUE(svc.uploadFile("resume.ats", "DEV001", "tok|9999|sig"));
+    EXPECT_EQ(uploaded(), std::vector<uint8_t>(data + 50, data + 200)) << "only the missing part is sent";
+    EXPECT_STREQ(http_test_get_header("Content-Range"), "bytes 50-199/200");
 
     removeFile("resume.ats");
 }
@@ -370,8 +352,6 @@ TEST_F(HttpUploadServiceTest, UploadFileResumesFromServerOffset) {
 // ── uploadPendingFiles loop body (multi-file iteration) ────────────────────
 
 TEST_F(HttpUploadServiceTest, UploadPendingFilesIteratesMultipleFiles) {
-    if (!g_sdcardAvailable) GTEST_SKIP() << "/sdcard not available";
-
     auto& svc = HttpUploadServiceImpl::getInstance();
     auto& storage = Arcana::Storage::AtsStorageServiceImpl::getInstance();
     storage.test_setReady(true);
@@ -384,13 +364,14 @@ TEST_F(HttpUploadServiceTest, UploadPendingFilesIteratesMultipleFiles) {
     writeFile("pending1.ats", data, sizeof(data));
     writeFile("pending2.ats", data, sizeof(data));
 
-    // Token refresh fails → uses empty token; upload itself returns 200
-    http_test_set_perform_result(ESP_FAIL);  // refresh fails
-    // Then we need a real perform OK for the actual upload — but the same
-    // perform_result applies to all calls. Let it all fail; we just want
-    // the loop body to run.
+    // Token refresh fails → uses empty token; the server still takes the files
+    http_test_set_perform_result(ESP_FAIL);
+    respond("{\"size\":0}", 200);
 
-    (void)svc.uploadPendingFiles();
+    EXPECT_EQ(svc.uploadPendingFiles(), 3);
+    EXPECT_EQ(uploaded().size(), 300u);
+    EXPECT_EQ(storage.mUploaded, (std::vector<uint32_t>{20260101, 20260102, 20260103}));
+    EXPECT_FALSE(storage.test_isPaused()) << "recording must go on after the upload";
 
     removeFile("pending0.ats");
     removeFile("pending1.ats");
@@ -398,8 +379,6 @@ TEST_F(HttpUploadServiceTest, UploadPendingFilesIteratesMultipleFiles) {
 }
 
 TEST_F(HttpUploadServiceTest, UploadPendingFilesCancelMidLoop) {
-    if (!g_sdcardAvailable) GTEST_SKIP() << "/sdcard not available";
-
     auto& svc = HttpUploadServiceImpl::getInstance();
     auto& storage = Arcana::Storage::AtsStorageServiceImpl::getInstance();
     storage.test_setReady(true);
@@ -413,7 +392,11 @@ TEST_F(HttpUploadServiceTest, UploadPendingFilesCancelMidLoop) {
 
     Arcana::Io::IoServiceImpl::getInstance().test_setCancelRequested(true);
 
-    (void)svc.uploadPendingFiles();
+    respond("{\"size\":0}", 200);
+    EXPECT_EQ(svc.uploadPendingFiles(), 0);
+    EXPECT_EQ(uploaded().size(), 1024u) << "the upload stops after the chunk being sent";
+    EXPECT_TRUE(storage.mUploaded.empty());
+    EXPECT_FALSE(storage.test_isPaused());
 
     Arcana::Io::IoServiceImpl::getInstance().test_setCancelRequested(false);
     removeFile("pending0.ats");
@@ -428,72 +411,42 @@ TEST_F(HttpUploadServiceTest, UploadPendingFilesCancelMidLoop) {
 // the parser branches we set up registration with various malformed tokens.
 
 TEST_F(HttpUploadServiceTest, TokenWithoutPipeIsExpired) {
-    if (!g_sdcardAvailable) GTEST_SKIP() << "/sdcard not available";
     auto& svc = HttpUploadServiceImpl::getInstance();
     auto& storage = Arcana::Storage::AtsStorageServiceImpl::getInstance();
     storage.test_setReady(true);
     storage.test_setPendingCount(0);
 
-    // Set creds with no pipe in token via the stub's load injection
-    uint8_t buf[256] = {0};
-    auto& reg = RegistrationServiceImpl::getInstance();
-    memcpy(buf, reg.deviceId(), 12);
-    strcpy((char*)buf + 72, "broker.example.com");
-    strcpy((char*)buf + 110, "INVALID_NO_PIPE");  // bad token
-    buf[218] = 0xCE; buf[219] = 0xED;
-    storage.test_setLoadOk(true);
-    storage.test_setLoadData(buf, 256);
-    EXPECT_TRUE(reg.loadCredentials());
+    loadToken("INVALID_NO_PIPE");
 
     // Now uploadPendingFiles will see the bad token and call refreshToken
     http_test_set_perform_result(ESP_FAIL);
     (void)svc.uploadPendingFiles();
-    SUCCEED();
+    EXPECT_EQ(http_test_get_perform_calls(), 1) << "an unusable token must be refreshed";
 }
 
 TEST_F(HttpUploadServiceTest, TokenWithZeroExpiryIsExpired) {
-    if (!g_sdcardAvailable) GTEST_SKIP() << "/sdcard not available";
     auto& svc = HttpUploadServiceImpl::getInstance();
     auto& storage = Arcana::Storage::AtsStorageServiceImpl::getInstance();
     storage.test_setReady(true);
     storage.test_setPendingCount(0);
 
-    uint8_t buf[256] = {0};
-    auto& reg = RegistrationServiceImpl::getInstance();
-    memcpy(buf, reg.deviceId(), 12);
-    strcpy((char*)buf + 72, "broker.example.com");
-    strcpy((char*)buf + 110, "device|0|sig");  // expiry 0
-    buf[218] = 0xCE; buf[219] = 0xED;
-    storage.test_setLoadOk(true);
-    storage.test_setLoadData(buf, 256);
-    EXPECT_TRUE(reg.loadCredentials());
+    loadToken("device|0|sig");
 
     http_test_set_perform_result(ESP_FAIL);
     (void)svc.uploadPendingFiles();
-    SUCCEED();
+    EXPECT_EQ(http_test_get_perform_calls(), 1) << "an unusable token must be refreshed";
 }
 
 TEST_F(HttpUploadServiceTest, TokenWithFutureExpiryIsValid) {
-    if (!g_sdcardAvailable) GTEST_SKIP() << "/sdcard not available";
     auto& svc = HttpUploadServiceImpl::getInstance();
     auto& storage = Arcana::Storage::AtsStorageServiceImpl::getInstance();
     storage.test_setReady(true);
     storage.test_setPendingCount(0);
 
-    uint8_t buf[256] = {0};
-    auto& reg = RegistrationServiceImpl::getInstance();
-    memcpy(buf, reg.deviceId(), 12);
-    strcpy((char*)buf + 72, "broker.example.com");
-    strcpy((char*)buf + 110, "device|9999999999|sig");  // very far future
-    buf[218] = 0xCE; buf[219] = 0xED;
-    storage.test_setLoadOk(true);
-    storage.test_setLoadData(buf, 256);
-    EXPECT_TRUE(reg.loadCredentials());
+    loadToken("device|4102444800|sig");   // the year 2100
 
-    // Token is valid → refreshToken should NOT be called. Upload then
-    // proceeds with the loaded creds and the actual files (or empty).
     (void)svc.uploadPendingFiles();
-    SUCCEED();
+    EXPECT_EQ(http_test_get_perform_calls(), 0) << "a valid token must not be refreshed";
 }
 
 TEST_F(HttpUploadServiceTest, UnwiredDependenciesFailSafely) {

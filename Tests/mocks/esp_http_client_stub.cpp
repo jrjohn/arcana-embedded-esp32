@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <string>
 #include <vector>
 
 namespace {
@@ -24,6 +26,9 @@ static int g_responseStatus = 200;
 static esp_err_t g_performResult = ESP_OK;
 static esp_err_t g_openResult = ESP_OK;
 static std::vector<uint8_t> g_lastPost;
+static std::vector<uint8_t> g_uploaded;
+static std::map<std::string, std::string> g_headers;
+static int g_performCalls = 0;
 static int g_writeFailAfter = -1;  // -1 = never; otherwise fail after N bytes
 static int g_writeBytesSoFar = 0;
 static int g_writeStalls = 0;
@@ -38,6 +43,9 @@ void http_test_reset(void) {
     g_performResult = ESP_OK;
     g_openResult = ESP_OK;
     g_lastPost.clear();
+    g_uploaded.clear();
+    g_headers.clear();
+    g_performCalls = 0;
     g_writeFailAfter = -1;
     g_writeBytesSoFar = 0;
     g_writeStalls = 0;
@@ -82,6 +90,19 @@ const uint8_t* http_test_get_last_post_data(void) {
     return g_lastPost.empty() ? nullptr : g_lastPost.data();
 }
 
+const uint8_t* http_test_get_uploaded(int* len) {
+    *len = static_cast<int>(g_uploaded.size());
+    return g_uploaded.data();
+}
+
+const char* http_test_get_header(const char* name) {
+    return g_headers[name].c_str();
+}
+
+int http_test_get_perform_calls(void) {
+    return g_performCalls;
+}
+
 esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t* config) {
     auto* c = new FakeClient;
     c->handler = config ? config->event_handler : nullptr;
@@ -93,6 +114,7 @@ esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t* co
 esp_err_t esp_http_client_perform(esp_http_client_handle_t client) {
     auto* c = reinterpret_cast<FakeClient*>(client);
     if (!c) return ESP_FAIL;
+    g_performCalls++;
     if (g_performResult != ESP_OK) return g_performResult;
 
     // Replay canned response by invoking the event handler with HTTP_EVENT_ON_DATA
@@ -109,7 +131,8 @@ esp_err_t esp_http_client_perform(esp_http_client_handle_t client) {
     return ESP_OK;
 }
 
-esp_err_t esp_http_client_set_header(esp_http_client_handle_t, const char*, const char*) {
+esp_err_t esp_http_client_set_header(esp_http_client_handle_t, const char* name, const char* value) {
+    g_headers[name] = value;
     return ESP_OK;
 }
 
@@ -161,7 +184,7 @@ int esp_http_client_write(esp_http_client_handle_t, const char* data, int len) {
         return -1;  // simulate mid-stream failure
     }
     g_writeBytesSoFar += len;
-    (void)data;
+    g_uploaded.insert(g_uploaded.end(), data, data + len);
     return len;
 }
 int esp_http_client_fetch_headers(esp_http_client_handle_t) {

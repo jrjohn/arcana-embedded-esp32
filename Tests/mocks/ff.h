@@ -10,9 +10,9 @@
  * Volume mapping: on the device esp_vfs_fat mounts the SD card so that the
  * FatFs default volume root ("/foo", "0:/foo") and the "/sdcard/foo" VFS path
  * refer to the SAME file. The upload tests write fixtures via stdio under
- * "/sdcard"; production opens them via raw FatFs as "/foo". To keep that
+ * HOST_SDCARD_DIR; production opens them via raw FatFs as "/foo". To keep that
  * equivalence on the host, f_open() rewrites any FatFs path to live under
- * "/sdcard" (strip an optional "N:" drive prefix, then prepend "/sdcard").
+ * HOST_SDCARD_DIR (strip an optional "N:" drive prefix, then prepend it).
  *
  * Pattern mirrors the other ESP-IDF host stubs in Tests/mocks/ (esp_random.h,
  * esp_http_client_stub.cpp, mbedtls_wrap.cpp). Mocks are first on the test
@@ -73,12 +73,12 @@ typedef struct {
 #define f_size(fp) ((fp)->obj.objsize)
 #define f_tell(fp) ((fp)->fptr)
 
-/* Map a FatFs path ("/foo", "0:/foo") onto the host "/sdcard" mount. */
+/* Map a FatFs path ("/foo", "0:/foo") onto the host card directory. */
 static inline void _ff_host_path(const char* path, char* out, size_t outSize) {
     const char* p = path;
     if (p[0] && p[1] == ':') p += 2;   /* strip optional "N:" drive prefix */
-    if (*p == '/') p += 1;             /* drop the leading slash (we add /sdcard/) */
-    snprintf(out, outSize, "/sdcard/%s", p);
+    if (*p == '/') p += 1;             /* drop the leading slash (we add our own) */
+    snprintf(out, outSize, HOST_SDCARD_DIR "/%s", p);
 }
 
 static inline FRESULT f_open(FIL* fp, const char* path, BYTE mode) {
@@ -86,7 +86,7 @@ static inline FRESULT f_open(FIL* fp, const char* path, BYTE mode) {
     if (!fp) return FR_INVALID_OBJECT;
     memset(fp, 0, sizeof(*fp));
 
-    char host[128];
+    char host[512];
     _ff_host_path(path, host, sizeof(host));
 
     const char* fmode;
