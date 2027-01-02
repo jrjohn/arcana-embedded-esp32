@@ -143,7 +143,7 @@ transport code exists).
 | 22 | **MVVM display layer** | `MainViewModel` subscribes to Service Observables and transforms data into `LcdOutput` with per-field dirty flags (`DIRTY_SENSOR`, `DIRTY_STORAGE`, `DIRTY_TIME`), and hands toasts over once as `LcdEffect`. `MainView` owns a FreeRTOS render task that blocks on `ulTaskNotifyTake` — woken only when ViewModel has new data. Clean separation: ViewModel has no rendering code; MainView has no service subscriptions. Zero idle cost (no polling) |
 | 23 | **WifiService encapsulates network** | `WifiService` abstract interface exposes `bringUp()` (join with retry + SNTP), `reconnectDue()` (link watchdog), `connect()`, `syncNtp()`, `isConnected()`. The implementation uses ESP-IDF's `protocol_examples_common` for the first join only and rejoins with `esp_wifi_connect()`; nothing else in the app sees either. `AppContainer::run()` calls `mWifi->bringUp()` before `startServices()` |
 | 24 | **TOFU device provisioning** | `RegistrationService` implements Trust-On-First-Use: first boot sends `POST /api/register` to obtain MQTT credentials + `comm_key`, stored in `device.ats`. Subsequent boots load from storage. Device ID is MAC-based hex string. Credentials struct carries `mqttUser`, `mqttPass`, `mqttBroker`, `mqttPort`, `uploadToken`, `topicPrefix`, and 32-byte `commKey`. **Not wired yet:** the MQTT client still signs in with the compile-time `MQTT_SVC_USERNAME` / `MQTT_SVC_PASSWORD` and broker URL, not with the registered ones |
-| 25 | **ArcanaTs time-series DB** | Custom append-only binary database. Single `.ats` file per day on SD (power-fail-safe dual-FAT exFAT, SPI), 4KB block writes, 508 records/block (DHT11 = 8 bytes/rec). Pluggable `ICipher` (ChaCha20 / AES-CTR / Null) and `IFilePort` (`ExFatFilePort` over SdFat) interfaces. CRC-32 integrity per block. Daily midnight file rotation. Permanent `device.ats` for lifecycle/credentials |
+| 25 | **ArcanaTs time-series DB** | Custom append-only binary database. Single `.ats` file per day on SD (power-fail-safe dual-FAT exFAT, SPI), 4KB block writes (an ECG record is 28 bytes). Pluggable `ICipher` (ChaCha20 / AES-CTR / Null) and `IFilePort` (`ExFatFilePort` over SdFat) interfaces. CRC-32 integrity per block. Daily midnight file rotation. Permanent `device.ats` for lifecycle/credentials |
 | 26 | **Graceful storage degradation** | `AppContainer::initHAL()` calls `mStorage->init_HAL()` without `ESP_ERROR_CHECK`. If SD init fails, `mStorage` is set to `nullptr`; all subsequent storage guards (`if (mStorage)`) skip storage-dependent logic. System continues without storage — BLE, MQTT, sensor, and command pipeline unaffected |
 | 27 | **IoService button abstraction** | GPIO button state machine behind abstract interface. Button A (GPIO5 active-LOW): press+release → upload request; during upload → cancel. Button B (GPIO36 active-LOW): hold 2s → format SD. `armCancel()` / `disarmCancel()` let `AppContainer` control cancel semantics without IoService knowing upload state |
 | 28 | **SensorData fan-out to 3 subscribers** | `output.DataEvents` now feeds `BleTransportService` (GATT notify), `MainViewModel` (MVVM display), and `MqttTransportService` (JSON publish). `AtsStorageService` does not store it: the daily file holds a synthetic 1 kHz ECG signal that stands in for a real front end. Adding a new subscriber is one `input.SensorDataEvents` wire in `wireServices()` |
@@ -452,7 +452,7 @@ mUpload  = &HttpUploadServiceImpl::getInstance()
 mDiag    = &DiagnosticServiceImpl::getInstance()
 
 // Wire dependencies via Input structs
-mStorage->input.SensorDataEvents = mSensor->output.DataEvents
+mStorage->input.SensorDataEvents = mSensor->output.DataEvents   // not used yet: storage does not subscribe
 mLed->input.TimerEvents          = mTimer->output.BaseTimer
 mDiag->input.TimerEvents         = mTimer->output.BaseTimer
 mBle->input.SensorDataEvents     = mSensor->output.DataEvents
@@ -557,7 +557,7 @@ flowchart TD
     K --> L["future subscribers at 1000ms rate"]
 ```
 
-### Sensor -> BLE + LCD + MQTT + Storage (Fan-out)
+### Sensor -> BLE + LCD + MQTT (Fan-out)
 
 ```mermaid
 flowchart TD
@@ -568,15 +568,21 @@ flowchart TD
     E --> F["BleTransportServiceImpl"]
     E --> G["MainViewModel<br/>(MVVM)"]
     E --> H["MqttTransportServiceImpl"]
-    E --> I["AtsStorageServiceImpl"]
     F --> F1["BleGattServer::<br/>UpdateTemperature / UpdateHumidity"]
     F1 --> F2["esp_ble_gatts_send_indicate<br/>per client"]
     G --> G1["LcdOutput dirty flags<br/>DIRTY_SENSOR set"]
     G1 --> G2["xTaskNotifyGive → MainView<br/>diff-render to SSD1306"]
     H --> H1["snprintf JSON<br/>temperature, humidity, timestamp"]
     H1 --> H2["esp_mqtt_client_publish<br/>arcana/sensor"]
-    I --> I1["ArcanaTsDb::Write()<br/>8-byte record"]
-    I1 --> I2["SD card .ats file<br/>4KB block, ChaCha20 encrypted"]
+```
+
+### Synthetic ECG -> SD card
+
+```mermaid
+flowchart TD
+    A["Producer task<br/>synthetic ECG, 1 kHz, 8 channels"] --> B["ring buffer<br/>28-byte records"]
+    B --> C["Writer task<br/>ArcanaTsDb::append()"]
+    C --> D["SD card, daily .ats file<br/>4KB block, AES-256-CTR encrypted"]
 ```
 
 ### BLE Command -> Response
